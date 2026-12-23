@@ -1,13 +1,19 @@
+import 'dart:math';
+
 import 'package:flame/components.dart';
 import 'package:flame/effects.dart';
 import 'package:flame/events.dart';
 import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
 
 import '../../core/constants.dart';
 import '../../core/app_colors.dart';
 import '../../data/models/arrow.dart';
 import '../../data/models/level.dart';
 import '../game_state.dart';
+import '../twist_art.dart';
+import 'fx_component.dart';
+import 'grid_component.dart';
 
 /// Renders a multi-cell arrow that winds through the grid.
 ///
@@ -27,11 +33,36 @@ class ArrowComponent extends PositionComponent with TapCallbacks, HasPaint {
   final LevelType levelType;
 
   bool _isAnimating = false;
+
+  // ── Animation clock & twist effects ────────────────────────────────────────
+  double _time = 0.0;
+  TwistEventType? _fxType;
+  double _fxTime = 0.0;
+  static const double _kFxDuration = 0.7;
   bool _isBlockedAnimating = false;
   double _blockDuration = 0.0;
   double _blockTime = 0.0;
   double _maxBlockSlide = 0.0;
   double _slideOffset = 0.0;
+
+  // ── Spinner head turn ──────────────────────────────────────────────────────
+  double _turnFrom = 0.0;
+  double _turnT = 1.0; // 0 → 1 while the head swings to its new side
+  static const double _kTurnDuration = 0.22;
+
+  /// Where the head points right now, easing through a turn.
+  double get _headAngle {
+    final to = arrowModel.direction.rotationRadians;
+    if (_turnT >= 1) return to;
+    var delta = (to - _turnFrom) % (2 * pi); // always swings clockwise
+    if (delta > pi * 1.75) delta -= 2 * pi;
+    return _turnFrom + delta * Curves.easeOutBack.transform(_turnT);
+  }
+
+  // ── Shell unlock pulse animation ──────────────────────────────────────────────
+  bool _isUnlockPulsing = false;
+  double _unlockPulseTime = 0.0;
+  static const double _kUnlockPulseDuration = 0.55;
 
   // ── Long-press preview ─────────────────────────────────────────────────────────────
   static const double _kLongPressThreshold = 0.30; // 300 ms
@@ -142,6 +173,10 @@ class ArrowComponent extends PositionComponent with TapCallbacks, HasPaint {
     _isAnimating = true;
 
     final result = gameState.tapArrow(arrowModel.id);
+    // A late tap can put a timed spinner back on its previous side.
+    for (final a in gameState.arrows) {
+      if (a.id == arrowModel.id) arrowModel.direction = a.direction;
+    }
     switch (result) {
       case TapResult.exited:
         _startExitAnimation();
@@ -150,6 +185,7 @@ class ArrowComponent extends PositionComponent with TapCallbacks, HasPaint {
         _playBlockAnimation();
         break;
       case TapResult.locked:
+      case TapResult.frozen:
         _playLockedAnimation();
         break;
       case TapResult.ignored:
@@ -158,10 +194,27 @@ class ArrowComponent extends PositionComponent with TapCallbacks, HasPaint {
     }
   }
 
+  FxComponent? get _fx {
+    final p = parent;
+    return p is GridComponent ? p.fx : null;
+  }
+
+  Offset? _headPx; // last drawn head position while exiting
+  double _trailClock = 0;
+
   // ── Exit: head-first pull-through ────────────────────────────────────────
 
   void _startExitAnimation() {
-    _exitDuration = 0.4 + arrowModel.path.length * 0.08;
+    final fx = _fx;
+    // Long combos also feel faster.
+    _exitDuration = (0.4 + arrowModel.path.length * 0.08) *
+        (1 - 0.3 * (fx?.heat ?? 0));
+    final head = arrowModel.path[0];
+    fx?.exitBurst(
+        Offset((head[1] + 0.5) * cellSize, (head[0] + 0.5) * cellSize),
+        arrowModel.direction.rotationRadians,
+        _color(),
+        cellSize);
     _exitProgress = 0.0;
     _isExiting = true;
     _deflectedExtension = _buildDeflectedExtension();
@@ -334,11 +387,96 @@ class ArrowComponent extends PositionComponent with TapCallbacks, HasPaint {
     ], onComplete: () => _isAnimating = false));
   }
 
+  // ── Twist effects — called externally by GridComponent ─────────────────────
+  void triggerTwistEffect(TwistEventType type) {
+    _fxType = type;
+    _fxTime = 0.0;
+    _invalidateCache();
+  }
+
+  /// Shards / rings radiating from the badge after a twist event.
+  void _drawFx(Canvas canvas, List<Offset> pts, double sw) {
+    final type = _fxType;
+    if (type == null || pts.isEmpty) return;
+    final t = (_fxTime / _kFxDuration).clamp(0.0, 1.0);
+    final c = TwistArt.badgeAnchor(pts);
+    final alpha = 1.0 - t;
+    final Color color;
+    switch (type) {
+      case TwistEventType.thawed:
+        color = TwistArt.iceFill;
+        break;
+      case TwistEventType.countdownExpired:
+        color = TwistArt.countdownUrgent;
+        break;
+    }
+    if (type == TwistEventType.countdownExpired) {
+      canvas.drawCircle(
+        c,
+        cellSize * (0.4 + t * 1.6),
+        Paint()
+          ..color = color.withValues(alpha: alpha * 0.8)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = sw * 0.5,
+      );
+      return;
+    }
+    final shard = Paint()
+      ..color = color.withValues(alpha: alpha)
+      ..style = PaintingStyle.fill;
+    for (int i = 0; i < 8; i++) {
+      final a = i * pi / 4 + 0.3;
+      final dist = cellSize * (0.3 + t * 1.1);
+      final p = c + Offset(cos(a), sin(a)) * dist;
+      final s = sw * (0.55 - 0.3 * t);
+      final path = Path()
+        ..moveTo(p.dx, p.dy - s)
+        ..lineTo(p.dx + s * 0.6, p.dy)
+        ..lineTo(p.dx, p.dy + s)
+        ..lineTo(p.dx - s * 0.6, p.dy)
+        ..close();
+      canvas.drawPath(path, shard);
+    }
+  }
+
+  /// Pulsing ring at the head of the hinted arrow.
+  void _drawHintRing(Canvas canvas, List<Offset> pts, double sw) {
+    final pulse = 0.5 + 0.5 * sin(_time * 6);
+    canvas.drawCircle(
+      pts.first,
+      cellSize * (0.55 + 0.2 * pulse),
+      Paint()
+        ..color = const Color(0xFFFFB300).withValues(alpha: 0.9)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = sw * 0.45,
+    );
+  }
+
+  // ── Shell unlock pulse — called externally by GridComponent ─────────────────
+  void triggerUnlockPulse() {
+    _isUnlockPulsing = true;
+    _unlockPulseTime = 0.0;
+  }
+
   // ── Update ────────────────────────────────────────────────────────────────
 
   @override
   void update(double dt) {
     super.update(dt);
+    _time += dt;
+    if (_turnT < 1) _turnT = min(1.0, _turnT + dt / _kTurnDuration);
+    if (_fxType != null) {
+      _fxTime += dt;
+      if (_fxTime >= _kFxDuration) _fxType = null;
+    }
+
+    // ── Shell unlock pulse ──────────────────────────────────────────────────
+    if (_isUnlockPulsing) {
+      _unlockPulseTime += dt;
+      if (_unlockPulseTime >= _kUnlockPulseDuration) {
+        _isUnlockPulsing = false;
+      }
+    }
 
     // ── Long-press accumulator ──────────────────────────────────────────────
     if (_isTouchDown && !_isAnimating && !_isExiting) {
@@ -354,6 +492,12 @@ class ArrowComponent extends PositionComponent with TapCallbacks, HasPaint {
 
     if (_isExiting) {
       _exitProgress += dt / _exitDuration;
+      _trailClock += dt;
+      final head = _headPx;
+      if (head != null && _trailClock > 0.025 && size.toRect().contains(head)) {
+        _trailClock = 0;
+        _fx?.trail(head, _color(), cellSize);
+      }
       if (_exitProgress >= 1.0) {
         removeFromParent();
         gameState.handleArrowExitCompleted(arrowModel.id);
@@ -405,7 +549,13 @@ class ArrowComponent extends PositionComponent with TapCallbacks, HasPaint {
           !_arePathsEqual(updated.path, arrowModel.path)) {
         _invalidateCache();
       }
+      final before = arrowModel;
       arrowModel = updated;
+      if (updated.direction != before.direction) {
+        _turnFrom = before.direction.rotationRadians;
+        _turnT = 0;
+        if (_isPreviewMode) _previewPath = _buildPreviewPath();
+      }
     }
   }
 
@@ -478,6 +628,7 @@ class ArrowComponent extends PositionComponent with TapCallbacks, HasPaint {
       }
 
       pts = _slice(track, dist, animHead, animTail);
+      if (_isExiting && pts.isNotEmpty) _headPx = pts.first;
 
       // Draw consumed orphan dots that the arrow head hasn't reached yet
       if (_isExiting) {
@@ -510,6 +661,8 @@ class ArrowComponent extends PositionComponent with TapCallbacks, HasPaint {
 
     canvas.save();
 
+    final isShell = arrowModel.mechanic == SnakeMechanic.shell;
+
     // ── 6. Draw body ──────────────────────────────────────────────────────
     final Path bodyPath;
     if (isAnimatingNow) {
@@ -525,16 +678,124 @@ class ArrowComponent extends PositionComponent with TapCallbacks, HasPaint {
       bodyPath = _cachedBodyPath!;
     }
 
-    final bodyPaint = Paint()
-      ..color = mainColor
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = sw
-      ..strokeCap = StrokeCap.round
-      ..strokeJoin = StrokeJoin.round;
-    canvas.drawPath(bodyPath, bodyPaint);
+    // ── 6a. Hint glow (under everything) ──────────────────────────────────
+    final isHinted = gameState.hintArrowId == arrowModel.id && !_isExiting;
+    if (isHinted) {
+      final pulse = 0.5 + 0.5 * sin(_time * 6);
+      canvas.drawPath(
+        bodyPath,
+        Paint()
+          ..color = const Color(0xFFFFD54F).withValues(alpha: 0.45 + 0.35 * pulse)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = sw * (2.6 + pulse)
+          ..strokeCap = StrokeCap.round
+          ..strokeJoin = StrokeJoin.round
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 4),
+      );
+    }
+
+    // ── 6b. Twisted arrows (levels 1001+) ─────────────────────────────────
+    final twist = arrowModel.twist;
+    final isBlockedNow =
+        arrowModel.state == ArrowState.blocked || _isBlockedAnimating;
+    if (twist != ArrowTwist.none && !isShell && !isBlockedNow) {
+      final caret = isAnimatingNow
+          ? _buildCaretPath(pts, sw)
+          : arrowModel.isSpinner
+              ? TwistArt.caretAt(pts.first, _headAngle, cellSize)
+              : (_cachedCaretPath ??= _buildCaretPath(pts, sw));
+      final drew = TwistArt.paintArrow(
+        canvas,
+        twist: twist,
+        body: bodyPath,
+        caret: caret,
+        pts: pts,
+        baseColor: mainColor,
+        sw: sw,
+        cellSize: cellSize,
+        background: AppColors.background,
+        frozen: gameState.isFrozen(arrowModel.id),
+        spinLeft: gameState.spinTimeLeft,
+        countdown: gameState.countdownLeft(arrowModel.id),
+        countdownMax: arrowModel.twistValue,
+        time: _time,
+        showBadge: !_isExiting,
+      );
+      if (drew) {
+        _drawFx(canvas, pts, sw);
+        if (isHinted) _drawHintRing(canvas, pts, sw);
+        if (_isPreviewMode) {
+          final preview = _previewPath;
+          if (preview != null && preview.length >= 2) {
+            _drawPreviewPath(
+                canvas, preview, gameState.isArrowBlocked(arrowModel.id));
+          }
+        }
+        canvas.restore();
+        return;
+      }
+    }
+
+    if (isShell) {
+      // ── Shell arrow: hollow tube body with parallel outline walls ──────────
+      // Outer stroke (outer tube walls)
+      final outerPaint = Paint()
+        ..color = mainColor
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = sw * 1.35
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round;
+      canvas.drawPath(bodyPath, outerPaint);
+
+      // Hollow core (theme-dynamic background to create true double-outline shell)
+      final hollowCore = Paint()
+        ..color = AppColors.background
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = sw * 0.65
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round;
+      canvas.drawPath(bodyPath, hollowCore);
+
+      // Subtle inner neon core glow (theme aware)
+      final innerGlow = Paint()
+        ..color = mainColor.withValues(alpha: AppColors.isDark ? 0.20 : 0.12)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = sw * 0.65
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round;
+      canvas.drawPath(bodyPath, innerGlow);
+    } else {
+      // ── Standard arrow: solid filled body ────────────────────────────────
+      final bodyPaint = Paint()
+        ..color = mainColor
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = sw
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round;
+      canvas.drawPath(bodyPath, bodyPaint);
+    }
 
     // ── 7. Draw arrowhead at the head end (pts.first) ──────────────────────────────
     _drawHead(canvas, pts, mainColor, sw);
+
+    // Keep the twist badge visible while a twisted arrow flashes red. A thawed
+    // ice arrow is a plain arrow again, so it has no badge.
+    final thawed =
+        twist == ArrowTwist.ice && !gameState.isFrozen(arrowModel.id);
+    if (twist != ArrowTwist.none && !thawed && !isShell && !_isExiting) {
+      TwistArt.paintBadge(
+        canvas,
+        TwistArt.badgeAnchor(pts),
+        TwistArt.badgeRadius(cellSize),
+        twist,
+        value: gameState.countdownLeft(arrowModel.id),
+        fraction: (gameState.countdownLeft(arrowModel.id) ?? 1) /
+            max(1, arrowModel.twistValue),
+        time: _time,
+      );
+    }
+    _drawFx(canvas, pts, sw);
+    if (isHinted) _drawHintRing(canvas, pts, sw);
 
     // ── 8. Long-press preview overlay ────────────────────────────────────────────
     if (_isPreviewMode) {
@@ -553,6 +814,8 @@ class ArrowComponent extends PositionComponent with TapCallbacks, HasPaint {
   void _drawHead(Canvas canvas, List<Offset> pts, Color mainColor, double sw) {
     final Path caretPath;
     final bool isAnimatingNow = _isExiting || _isBlockedAnimating;
+    final bool isShell = arrowModel.mechanic == SnakeMechanic.shell;
+    final bool isLocked = arrowModel.state == ArrowState.locked;
 
     if (isAnimatingNow) {
       caretPath = _buildCaretPath(pts, sw);
@@ -563,31 +826,251 @@ class ArrowComponent extends PositionComponent with TapCallbacks, HasPaint {
       caretPath = _cachedCaretPath!;
     }
 
-    canvas.drawPath(
-      caretPath,
-      Paint()
-        ..color = mainColor
-        ..style = PaintingStyle.fill,
-    );
-
-    // ── Color Lock Partner Ring Indicator at Tail Node ─────────────────────
-    if (arrowModel.mechanic == SnakeMechanic.colorLock && pts.isNotEmpty) {
-      final tailPx = pts.last;
-      canvas.drawCircle(
-        tailPx,
-        sw * 0.70,
+    if (isShell) {
+      // ── Shell arrow: hollow arrowhead with outer stroke and theme-dynamic core ────
+      // 1. Theme-dynamic interior cutout fill
+      canvas.drawPath(
+        caretPath,
         Paint()
-          ..color = Colors.white
+          ..color = AppColors.background
           ..style = PaintingStyle.fill,
       );
-      canvas.drawCircle(
-        tailPx,
-        sw * 0.45,
+      // 2. Translucent glow inside head
+      canvas.drawPath(
+        caretPath,
+        Paint()
+          ..color = mainColor.withValues(alpha: AppColors.isDark ? 0.20 : 0.12)
+          ..style = PaintingStyle.fill,
+      );
+      // 3. Crisp outer outline
+      canvas.drawPath(
+        caretPath,
+        Paint()
+          ..color = mainColor
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = sw * 0.65
+          ..strokeJoin = StrokeJoin.round,
+      );
+
+      // ── Lock number box in the CENTER of the arrow when locked ──
+      if (isLocked && pts.isNotEmpty) {
+        final int grp = arrowModel.shellGroup ?? 0;
+        final int cleared = gameState.groupClearedCount(grp);
+        final int remaining = (arrowModel.requiredClears - cleared).clamp(1, 99);
+        final Offset arrowCenter = pts.length > 2
+            ? pts[pts.length ~/ 2]
+            : (pts.first + pts.last) / 2;
+        _drawLockIcon(canvas, arrowCenter, mainColor, sw, remaining);
+      }
+
+      // ── Unlock pulse ring ──────────────────────────────────────────────
+      if (_isUnlockPulsing && pts.isNotEmpty) {
+        final t = (_unlockPulseTime / _kUnlockPulseDuration).clamp(0.0, 1.0);
+        final radius = sw * (1.2 + t * 2.0);
+        final alpha = (1.0 - t);
+        canvas.drawCircle(
+          pts.first,
+          radius,
+          Paint()
+            ..color = mainColor.withValues(alpha: alpha * 0.7)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = sw * 0.3,
+        );
+      }
+
+      // ── Shell group ring indicator at tail ────────────────────────────
+      if (pts.isNotEmpty) {
+        final tailPx = pts.last;
+        canvas.drawCircle(
+          tailPx,
+          sw * 0.70,
+          Paint()
+            ..color = mainColor
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = sw * 0.35,
+        );
+        canvas.drawCircle(
+          tailPx,
+          sw * 0.40,
+          Paint()
+            ..color = AppColors.background
+            ..style = PaintingStyle.fill,
+        );
+      }
+    } else {
+      // ── Standard / colorLock arrow: filled arrowhead ───────────────────
+      canvas.drawPath(
+        caretPath,
         Paint()
           ..color = mainColor
           ..style = PaintingStyle.fill,
       );
+
+      // ── Color Lock Partner Ring Indicator at Tail Node ─────────────────
+      if (arrowModel.mechanic == SnakeMechanic.colorLock && pts.isNotEmpty) {
+        final tailPx = pts.last;
+        canvas.drawCircle(
+          tailPx,
+          sw * 0.70,
+          Paint()
+            ..color = Colors.white
+            ..style = PaintingStyle.fill,
+        );
+        canvas.drawCircle(
+          tailPx,
+          sw * 0.45,
+          Paint()
+            ..color = mainColor
+            ..style = PaintingStyle.fill,
+        );
+      }
     }
+  }
+
+  /// Draws an aesthetic, theme-dynamic Padlock Icon with a prominent arched handle.
+  void _drawLockIcon(
+      Canvas canvas, Offset center, Color color, double sw, int remaining) {
+    // ── Dimensions ────────────────────────────────────────────────────────────
+    final double bodyW = (cellSize * 0.58).clamp(16.0, 32.0);
+    final double bodyH = bodyW * 0.78;
+    final double bodyY = center.dy + bodyH * 0.22;
+    final double bodyTop = bodyY - bodyH / 2;
+    final double bodyR = bodyH * 0.26;
+
+    final double shackleW = bodyW * 0.58;
+    final double shackleR = shackleW / 2;
+    final double shackleArchH = bodyH * 0.65; // Tall, clearly visible handle arch
+    final double shacklePeakY = bodyTop - shackleArchH;
+    final double shackleStroke = (cellSize * 0.075).clamp(2.4, 4.0);
+
+    final bodyRect = RRect.fromRectAndRadius(
+      Rect.fromCenter(
+        center: Offset(center.dx, bodyY),
+        width: bodyW,
+        height: bodyH,
+      ),
+      Radius.circular(bodyR),
+    );
+
+    // ── 1. Shackle Path (Tall Arched Lock Handle) ─────────────────────────────
+    final Path shacklePath = Path()
+      ..moveTo(center.dx - shackleR, bodyTop + 3.0)
+      ..lineTo(center.dx - shackleR, shacklePeakY + shackleR)
+      ..arcToPoint(
+        Offset(center.dx + shackleR, shacklePeakY + shackleR),
+        radius: Radius.circular(shackleR),
+        clockwise: true,
+      )
+      ..lineTo(center.dx + shackleR, bodyTop + 3.0);
+
+    // ── 2. Background Cutouts (prevent hollow shaft lines from showing through) ─
+    // Shackle background cutout
+    canvas.drawPath(
+      shacklePath,
+      Paint()
+        ..color = AppColors.background
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = shackleStroke + (cellSize * 0.04).clamp(2.0, 3.5)
+        ..strokeCap = StrokeCap.round,
+    );
+    // Body background cutout
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromCenter(
+          center: Offset(center.dx, bodyY),
+          width: bodyW + (cellSize * 0.05).clamp(2.0, 3.5),
+          height: bodyH + (cellSize * 0.05).clamp(2.0, 3.5),
+        ),
+        Radius.circular(bodyR + 2.0),
+      ),
+      Paint()
+        ..color = AppColors.background
+        ..style = PaintingStyle.fill,
+    );
+
+    // ── 3. Subtle ambient shadow (theme aware) ────────────────────────────────
+    final shadowColor = AppColors.isDark
+        ? Colors.black.withValues(alpha: 0.35)
+        : Colors.black.withValues(alpha: 0.12);
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromCenter(
+          center: Offset(center.dx, bodyY + 1.2),
+          width: bodyW,
+          height: bodyH,
+        ),
+        Radius.circular(bodyR),
+      ),
+      Paint()
+        ..color = shadowColor
+        ..style = PaintingStyle.fill,
+    );
+
+    // ── 4. Draw Shackle Handle Arch (Theme-Dynamic Group Color) ──────────────
+    // Base arched handle in dynamic group color
+    canvas.drawPath(
+      shacklePath,
+      Paint()
+        ..color = color
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = shackleStroke
+        ..strokeCap = StrokeCap.round,
+    );
+    // Subtle crisp highlight along the arch for premium polish
+    canvas.drawPath(
+      shacklePath,
+      Paint()
+        ..color = Colors.white.withValues(alpha: AppColors.isDark ? 0.40 : 0.30)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = shackleStroke * 0.38
+        ..strokeCap = StrokeCap.round,
+    );
+
+    // ── 5. Draw Lock Body (Theme-Dynamic Group Color Fill + Crisp White Border) ──
+    canvas.drawRRect(
+      bodyRect,
+      Paint()
+        ..color = color
+        ..style = PaintingStyle.fill,
+    );
+
+    canvas.drawRRect(
+      bodyRect,
+      Paint()
+        ..color = Colors.white.withValues(alpha: 0.92)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = (cellSize * 0.045).clamp(1.4, 2.4),
+    );
+
+    // ── 6. Remaining Count Number (Bold Nunito centered in lock body) ──────────
+    final String text = '$remaining';
+    final double fontSize = (bodyH * 0.64).clamp(10.0, 20.0);
+
+    final textPainter = TextPainter(
+      text: TextSpan(
+        text: text,
+        style: GoogleFonts.nunito(
+          color: Colors.white,
+          fontSize: fontSize,
+          fontWeight: FontWeight.w900,
+          height: 1.0,
+          shadows: [
+            Shadow(
+              color: Colors.black.withValues(alpha: 0.30),
+              blurRadius: 2,
+              offset: const Offset(0, 0.8),
+            ),
+          ],
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout();
+
+    final textOffset = Offset(
+      center.dx - textPainter.width / 2,
+      bodyY - textPainter.height / 2,
+    );
+    textPainter.paint(canvas, textOffset);
   }
 
   Path _buildCaretPath(List<Offset> pts, double sw) {
@@ -726,6 +1209,12 @@ class ArrowComponent extends PositionComponent with TapCallbacks, HasPaint {
   Color _color() {
     if (arrowModel.state == ArrowState.blocked || _isBlockedAnimating) {
       return const Color(0xFFCC2200); // Vibrant red error color on block
+    }
+    // Shell arrows use their shellGroup to determine color (offset by 20
+    // to avoid clashing with colorLock group colors at the same indices).
+    if (arrowModel.mechanic == SnakeMechanic.shell &&
+        arrowModel.shellGroup != null) {
+      return AppColors.getGroupColor(arrowModel.shellGroup! + 20);
     }
     if (arrowModel.colorGroup != null) {
       return AppColors.getGroupColor(arrowModel.colorGroup!);

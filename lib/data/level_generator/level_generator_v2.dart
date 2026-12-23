@@ -1022,11 +1022,6 @@ class LevelGeneratorV2 {
         for (final a in arrows) {
           for (final pt in a.path) allCells.add('${pt[0]},${pt[1]}');
         }
-        final otherThanKey  = Set<String>.from(allCells)
-          ..removeAll(arrows[ki].path.map((p) => '${p[0]},${p[1]}'));
-        final otherThanLock = Set<String>.from(allCells)
-          ..removeAll(arrows[li].path.map((p) => '${p[0]},${p[1]}'));
-
         final oldKi = arrows[ki], oldLi = arrows[li];
         arrows[ki] = arrows[ki].copyWith(
             mechanic: SnakeMechanic.colorLock, colorGroup: actualPairs);
@@ -1183,6 +1178,16 @@ class LevelGeneratorV2 {
 
   // ── V2: Shape selection with no-repeat rule ────────────────────────────────
   static MaskShape _shapeFor(LevelType type, Random rng, int levelNumber) {
+    // ── Level-specific shape overrides ────────────────────────────────────────
+    if (levelNumber == 224) {
+      // Force Dog Face for level 224
+      final dogShape = MaskShape.values.firstWhere(
+        (s) => s.name == 'dog', orElse: () => MaskShape.square);
+      _bossShapeHistory.addLast('dog');
+      if (_bossShapeHistory.length > _shapeHistoryMaxLen) _bossShapeHistory.removeFirst();
+      return dogShape;
+    }
+
     switch (type) {
       case LevelType.tutorial:
         return MaskShape.square;

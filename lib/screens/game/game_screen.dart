@@ -23,6 +23,8 @@ import '../../widgets/wavy_progress_bar.dart';
 import '../../widgets/arrow_line.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../../core/audio_manager.dart';
+import '../../game/twist_art.dart';
+import '../../widgets/combo_fx.dart';
 
 class GameScreen extends StatefulWidget {
   const GameScreen({super.key});
@@ -54,6 +56,28 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
 
   late final TransformationController _transformationController;
 
+  // Mode: 'campaign' (default), 'daily' or 'zen'.
+  String _mode = 'campaign';
+  bool get _isDaily => _mode == 'daily';
+  bool get _isZen => _mode == 'zen';
+  bool get _isCampaign => _mode == 'campaign';
+
+  // Revives used in this attempt (reset on restart).
+  int _revivesUsed = 0;
+
+  // Combo: quick consecutive escapes earn bonus coins.
+  int _combo = 0;
+  int _comboCoins = 0;
+  DateTime? _lastExitAt;
+  int _coinChain = 0; // escapes close enough together to earn coins
+  int _comboBonus = 0;
+  String? _comboPraise;
+  bool _comboVisible = false;
+  int _comboToken = 0;
+
+  Timer? _hintTimer;
+  bool _busy = false; // a hint/undo/ad flow is in progress
+
   @override
   void initState() {
     super.initState();
@@ -69,6 +93,7 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
     final args =
         ModalRoute.of(context)?.settings.arguments as Map<String, dynamic>?;
     final levelNum = args?['level'] as int? ?? 1;
+    _mode = args?['mode'] as String? ?? 'campaign';
     if (_loadedLevelNum != levelNum) {
       _loadedLevelNum = levelNum;
       _loadLevelAsync(levelNum);
@@ -123,6 +148,8 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
     _showingDeadlock = false;
     _inspectingDeadlock = false;
     _transformationController.value = Matrix4.identity();
+    _revivesUsed = 0;
+    _resetCombo();
     _gameState?.removeListener(_onGameStateChanged);
     _gameState = GameState(
       level: _level,
@@ -130,6 +157,10 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
       onGameOver: _onGameOver,
       onLifeLost: _onLifeLost,
       onDeadlock: _onDeadlock,
+      onShellsUnlocked: (ids) => _game.gridComponent?.pulseShells(ids),
+      onArrowExited: _onArrowExited,
+      onTwistEvent: _onTwistEvent,
+      noLives: _isZen,
     );
     _gameState!.addListener(_onGameStateChanged);
 
@@ -142,6 +173,10 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
     );
 
     _resetTimerForLevel();
+    AudioManager.instance.playMusic(
+        AppConstants.levelTypeFor(_level.levelNumber).isSpecial && !_isZen
+            ? MusicTrack.boss
+            : MusicTrack.game);
   }
 
   void _onGameStateChanged() {
@@ -153,6 +188,8 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
 
   void _onLifeLost() {
     if (!mounted) return;
+    _endCombo();
+    _game.gridComponent?.fx.shake(0.7);
     setState(() => _lives = _gameState!.lives);
     if (context.read<ProgressRepository>().vibrationEnabled) {
       HapticFeedback.heavyImpact();
@@ -162,11 +199,17 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
   void _onLevelComplete() {
     if (!mounted || _showingComplete) return;
     _levelTimer?.cancel();
+    _hintTimer?.cancel();
     setState(() => _showingComplete = true);
+    final grid = _game.gridComponent;
+    grid?.fx.celebrate(grid.gridPixelSize, grid.cellSize);
     if (context.read<ProgressRepository>().vibrationEnabled) {
-      HapticFeedback.lightImpact();
+      HapticFeedback.heavyImpact();
     }
+    _finishLevel();
+  }
 
+  Future<void> _finishLevel() async {
     final progress = context.read<ProgressRepository>();
     final adManager = context.read<AdManager>();
     final stars = ProgressRepository.calculateStars(
@@ -174,38 +217,61 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
     final score =
         AppConstants.baseScore + (_lives * AppConstants.bonusPerRemainingLife);
 
-    progress.recordLevelComplete(LevelResult(
-      levelNumber: _level.levelNumber,
-      stars: stars,
-      score: score,
-      movesUsed: _gameState!.movesUsed,
-      livesLost: _gameState!.livesLost,
-      completed: true,
-      completedAt: DateTime.now(),
-    ));
+    int coins;
+    if (_isDaily) {
+      coins = await progress.recordDailyComplete();
+    } else if (_isZen) {
+      coins = AppConstants.zenCoins;
+      await progress.addCoins(coins);
+    } else {
+      coins = await progress.recordLevelComplete(LevelResult(
+        levelNumber: _level.levelNumber,
+        stars: stars,
+        score: score,
+        movesUsed: _gameState!.movesUsed,
+        livesLost: _gameState!.livesLost,
+        completed: true,
+        completedAt: DateTime.now(),
+      ));
+    }
+    if (_comboCoins > 0) await progress.addCoins(_comboCoins);
+    adManager.onLevelComplete(_level.levelNumber);
 
-    final levelType = AppConstants.levelTypeFor(_level.levelNumber);
-    adManager.onLevelComplete(_level.levelNumber, levelType.isSpecial);
+    // Long enough to see the board burst before the dialog covers it.
+    await Future.delayed(const Duration(milliseconds: 650));
+    if (!mounted) return;
+    _confettiController.play();
+    if (progress.vibrationEnabled) {
+      Future.forEach(List.generate(6, (i) => i * 150), (delay) async {
+        await Future.delayed(Duration(milliseconds: delay == 0 ? 0 : 150));
+        if (mounted && _showingComplete) HapticFeedback.lightImpact();
+      });
+    }
+    _playRewardSounds(_isZen ? 0 : stars);
+    _showLevelCompleteDialog(stars, coins, _comboCoins);
+  }
 
-    Future.delayed(const Duration(milliseconds: 300), () {
-      if (mounted) {
-        _confettiController.play();
-        if (context.read<ProgressRepository>().vibrationEnabled) {
-          Future.forEach(List.generate(6, (i) => i * 150), (delay) async {
-            await Future.delayed(Duration(milliseconds: delay == 0 ? 0 : 150));
-            if (mounted && _showingComplete) {
-              HapticFeedback.lightImpact();
-            }
-          });
-        }
-        _showLevelCompleteDialog(stars, score);
-      }
-    });
+  /// A rising note as each star lands, then ticks while the coins count up.
+  Future<void> _playRewardSounds(int stars) async {
+    final audio = AudioManager.instance;
+    await Future.delayed(const Duration(milliseconds: 260));
+    for (int i = 0; i < 3; i++) {
+      if (!mounted || !_showingComplete) return;
+      if (i < stars) audio.playNote(4 + i * 3, volume: 0.7);
+      await Future.delayed(const Duration(milliseconds: 220));
+    }
+    for (int i = 0; i < 6; i++) {
+      if (!mounted || !_showingComplete) return;
+      audio.playCoin();
+      await Future.delayed(const Duration(milliseconds: 110));
+    }
   }
 
   void _onGameOver() {
     if (!mounted || _showingGameOver) return;
     setState(() => _showingGameOver = true);
+    _hintTimer?.cancel();
+    if (_isCampaign) context.read<ProgressRepository>().breakPerfectStreak();
     if (context.read<ProgressRepository>().vibrationEnabled) {
       HapticFeedback.vibrate();
     }
@@ -230,281 +296,442 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
     });
   }
 
+  // ── Combo, twists, hints, undo ──────────────────────────────────────────────
+
+  void _resetCombo() {
+    _combo = 0;
+    _comboCoins = 0;
+    _lastExitAt = null;
+    _coinChain = 0;
+    _comboPraise = null;
+    _comboVisible = false;
+    _comboToken++;
+  }
+
+  /// How long the combo waits for the next escape. Bonus coins still need the
+  /// quicker [AppConstants.comboWindowSeconds].
+  static const Duration _comboWindow = Duration(milliseconds: 2500);
+
+  void _endCombo() {
+    if (!mounted) return;
+    _comboToken++;
+    _lastExitAt = null;
+    _combo = 0;
+    _coinChain = 0;
+    _game.gridComponent?.fx.combo = 0;
+    setState(() => _comboVisible = false);
+  }
+
+  void _onArrowExited(int arrowsInMove) {
+    if (!mounted) return;
+    final now = DateTime.now();
+    final last = _lastExitAt;
+    _lastExitAt = now;
+    final gap = last == null ? null : now.difference(last);
+    _combo = gap != null && gap < _comboWindow ? _combo + 1 : 1;
+    final paid = gap != null &&
+        gap.inMilliseconds < AppConstants.comboWindowSeconds * 1000;
+    _coinChain = paid ? _coinChain + 1 : 0;
+    _comboBonus = AppConstants.comboCoinsPerStep * _coinChain.clamp(0, 6);
+    _comboCoins += _comboBonus;
+    _game.gridComponent?.fx.combo = _combo;
+
+    final audio = AudioManager.instance;
+    audio.playNote(_combo - 1);
+    final praise = comboPraise(_combo);
+    if (praise != null) audio.playStreak();
+    if (context.read<ProgressRepository>().vibrationEnabled) {
+      if (praise != null) {
+        HapticFeedback.heavyImpact();
+      } else if (_combo >= 4) {
+        HapticFeedback.mediumImpact();
+      } else {
+        HapticFeedback.lightImpact();
+      }
+    }
+
+    final token = ++_comboToken;
+    setState(() {
+      _comboVisible = _combo >= 2;
+      // Praise stays up for the escape after it, so it can be read.
+      _comboPraise = praise ?? (_combo >= 2 ? comboPraise(_combo - 1) : null);
+    });
+    Future.delayed(_comboWindow, () {
+      if (mounted && token == _comboToken) _endCombo();
+    });
+  }
+
+  void _onTwistEvent(TwistEvent event) {
+    _game.gridComponent?.playTwistEvent(event);
+    final vibrate = context.read<ProgressRepository>().vibrationEnabled;
+    switch (event.type) {
+      case TwistEventType.thawed:
+        if (vibrate) HapticFeedback.selectionClick();
+        break;
+      case TwistEventType.countdownExpired:
+        if (vibrate) HapticFeedback.heavyImpact();
+        _toast(_isZen
+            ? 'A countdown ran out!'
+            : 'A countdown ran out. You lost a heart!');
+        break;
+    }
+  }
+
+  void _toast(String text, {Color? color}) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..clearSnackBars()
+      ..showSnackBar(SnackBar(
+        content: Text(text,
+            style: GoogleFonts.nunito(
+                fontWeight: FontWeight.w800, color: Colors.white)),
+        backgroundColor: color ?? AppColors.primary,
+        behavior: SnackBarBehavior.floating,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        duration: const Duration(seconds: 2),
+      ));
+  }
+
+  /// Pays for a power-up with coins, or with a rewarded ad when the balance
+  /// is too low. Returns true when paid.
+  Future<bool> _payForPowerUp(int cost) async {
+    final progress = context.read<ProgressRepository>();
+    if (await progress.spendCoins(cost)) return true;
+    if (!mounted) return false;
+    final adManager = context.read<AdManager>();
+    if (!adManager.adsEnabled) {
+      _toast('Not enough coins (need $cost).', color: const Color(0xFFC0392B));
+      return false;
+    }
+    setState(() => _isGamePaused = true);
+    final result = await adManager.showRewardedWithLoader(context);
+    if (mounted) setState(() => _isGamePaused = false);
+    return result == RewardResult.rewarded;
+  }
+
+  Future<void> _useHint() async {
+    final gs = _gameState;
+    if (gs == null || _busy || _showingComplete || _showingGameOver) return;
+    if (gs.arrows.any((a) => a.state == ArrowState.sliding)) return;
+    _busy = true;
+    try {
+      // Find the hint first so nobody pays for "no safe move".
+      final preview = gs.requestHint();
+      gs.clearHint();
+      if (preview == null) {
+        _toast('No safe move from here. Try Undo or Restart.',
+            color: AppColors.accentOrange);
+        return;
+      }
+      if (!await _payForPowerUp(AppConstants.hintCost)) return;
+      if (!mounted) return;
+      gs.requestHint();
+      _hintTimer?.cancel();
+      _hintTimer = Timer(const Duration(seconds: 6), () => gs.clearHint());
+    } finally {
+      _busy = false;
+    }
+  }
+
+  Future<void> _useUndo({bool fromDeadlock = false}) async {
+    final gs = _gameState;
+    if (gs == null || _busy || !gs.canUndo) return;
+    _busy = true;
+    try {
+      if (!await _payForPowerUp(AppConstants.undoCost)) {
+        if (fromDeadlock && mounted) _showDeadlockDialog();
+        return;
+      }
+      if (!mounted) return;
+      _game.undo();
+      gs.clearDeadlock();
+      setState(() {
+        _showingDeadlock = false;
+        _inspectingDeadlock = false;
+      });
+      if (_totalTime > 0 && _timeRemaining > 0) _startLevelTimer();
+    } finally {
+      _busy = false;
+    }
+  }
+
+  // ── Deadlock ────────────────────────────────────────────────────────────────
+
   Future<void> _showDeadlockDialog() async {
-    await showDialog(
+    final action = await showDialog<_DeadlockAction>(
       context: context,
       barrierDismissible: false,
-      builder: (_) => _DeadlockDialog(
+      builder: (ctx) => _DeadlockDialog(
         level: _level,
-        onRestart: () {
-          Navigator.pop(context);
-          _handleRestart();
-        },
-        onMenu: () {
-          Navigator.pop(context);
-          _handleMenu();
-        },
-        onInspect: () {
-          Navigator.pop(context);
-          setState(() {
-            _inspectingDeadlock = true;
-          });
-        },
+        canUndo: _gameState?.canUndo ?? false,
+        undoCost: AppConstants.undoCost,
       ),
     );
+    if (!mounted) return;
+    switch (action) {
+      case _DeadlockAction.undo:
+        await _useUndo(fromDeadlock: true);
+        break;
+      case _DeadlockAction.restart:
+        await _handleRestart();
+        break;
+      case _DeadlockAction.inspect:
+        setState(() => _inspectingDeadlock = true);
+        break;
+      case _DeadlockAction.menu:
+      case null:
+        _goToMenu();
+        break;
+    }
   }
 
   Future<void> _handleRestart() async {
-    final totalArrows = _level.arrows.length;
-    final activeArrows =
-        _gameState?.arrows.where((a) => a.state != ArrowState.sliding).length ??
-            totalArrows;
-    final clearedArrows = totalArrows - activeArrows;
-    final progressVal =
-        totalArrows > 0 ? (clearedArrows / totalArrows).clamp(0.0, 1.0) : 0.0;
-
-    if (progressVal >= 0.8) {
-      final adManager = context.read<AdManager>();
-      await adManager.showInterstitial();
-    }
-
-    if (mounted) {
-      setState(() {
-        _showingGameOver = false;
-        _showingComplete = false;
-        _showingDeadlock = false;
-        _inspectingDeadlock = false;
-        _game.resetLevel();
-        _lives = AppConstants.maxLives;
-        _resetTimerForLevel();
-      });
-    }
+    if (!mounted) return;
+    _hintTimer?.cancel();
+    setState(() {
+      _showingGameOver = false;
+      _showingComplete = false;
+      _showingDeadlock = false;
+      _inspectingDeadlock = false;
+      _game.resetLevel();
+      _lives = AppConstants.maxLives;
+      _revivesUsed = 0;
+      _resetCombo();
+      _resetTimerForLevel();
+    });
   }
 
   Future<void> _showSettingsDialog() async {
     setState(() => _isGamePaused = true);
-    await showDialog(
+    final restart = await showDialog<bool>(
       context: context,
       barrierDismissible: true,
-      builder: (_) => _GameSettingsDialog(
-        onRestart: () {
-          Navigator.pop(context);
-          _handleRestart();
-        },
-      ),
+      builder: (ctx) => const _GameSettingsDialog(),
     );
-    if (mounted) {
-      setState(() => _isGamePaused = false);
+    if (!mounted) return;
+    setState(() => _isGamePaused = false);
+    if (restart == true) await _handleRestart();
+  }
+
+  // ── Navigation ──────────────────────────────────────────────────────────────
+
+  bool get _isFinalLevel => _level.levelNumber >= LevelRepository.totalLevels;
+
+  /// Goes to the next puzzle for the current mode, after a paced
+  /// interstitial (the only place interstitials ever show).
+  Future<void> _goNext() async {
+    await context
+        .read<AdManager>()
+        .maybeShowInterstitial(levelNumber: _level.levelNumber);
+    if (!mounted) return;
+    if (_isDaily || (_isCampaign && _isFinalLevel)) {
+      _goToMenu();
+      return;
     }
+    final next = _isZen
+        ? context.read<ProgressRepository>().zenLevel()
+        : _level.levelNumber + 1;
+    Navigator.pushReplacementNamed(context, '/game',
+        arguments: {'level': next, 'mode': _mode});
   }
 
-  void _handleNextLevel() {
-    Navigator.pop(context);
-    Navigator.pushReplacementNamed(
-      context,
-      '/game',
-      arguments: {'level': _level.levelNumber + 1},
-    );
+  /// Returns to the existing main menu instead of stacking a new one.
+  void _goToMenu() {
+    final nav = Navigator.of(context);
+    bool foundMenu = false;
+    nav.popUntil((route) {
+      if (route.settings.name == '/menu') foundMenu = true;
+      return route.settings.name == '/menu' || route.isFirst;
+    });
+    if (!foundMenu) nav.pushReplacementNamed('/menu');
   }
 
-  void _handleMenu() {
-    Navigator.pop(context);
-    Navigator.pushReplacementNamed(context, '/menu');
-  }
+  // ── Level complete ──────────────────────────────────────────────────────────
 
-  void _handleDoubleCoins() {
+  Future<void> _showLevelCompleteDialog(int stars, int coins, int comboCoins,
+      {bool canDouble = true}) async {
     final adManager = context.read<AdManager>();
-    Navigator.pop(context);
-    bool rewarded = false;
-    adManager.showRewardedWithLoader(
-      context,
-      onRewarded: () {
-        rewarded = true;
-        context.read<ProgressRepository>().addCoins(AppConstants.baseScore +
-            (_lives * AppConstants.bonusPerRemainingLife));
-        _handleNextLevel();
-      },
-      onDismissed: () {
-        if (!rewarded) {
-          _handleNextLevel();
-        }
-      },
-    );
-  }
-
-  Future<void> _showLevelCompleteDialog(int stars, int score) async {
-    await showDialog(
+    final progress = context.read<ProgressRepository>();
+    final action = await showDialog<_CompleteAction>(
       context: context,
       barrierDismissible: false,
-      builder: (_) => Stack(
+      builder: (ctx) => Stack(
         children: [
           _LevelCompleteDialog(
             level: _level,
             stars: stars,
-            score: score,
-            onNextLevel: _handleNextLevel,
-            onMenu: _handleMenu,
-            onDoubleCoins: _handleDoubleCoins,
+            coins: coins,
+            comboCoins: comboCoins,
+            mode: _mode,
+            isFinalLevel: _isFinalLevel,
+            perfectStreak: _isCampaign ? progress.perfectStreak : 0,
+            dailyStreak: _isDaily ? progress.dailyStreak : 0,
+            showDouble: canDouble && adManager.adsEnabled && coins > 0,
           ),
-          // Top Center Explosive Confetti (Subtle)
-          Align(
-            alignment: Alignment.topCenter,
-            child: ConfettiWidget(
-              confettiController: _confettiController,
-              blastDirectionality: BlastDirectionality.explosive,
-              emissionFrequency: 0.08,
-              numberOfParticles: 10,
-              maxBlastForce: 70,
-              minBlastForce: 35,
-              gravity: 0.18,
-              shouldLoop: false,
-              colors: const [
-                Colors.red,
-                Colors.blue,
-                Colors.green,
-                Colors.yellow,
-                Colors.pink,
-                Colors.purple,
-                Colors.orange,
-                Colors.teal,
-                Colors.cyan,
-              ],
-            ),
-          ),
-          // Bottom Left Confetti (Subtle)
-          Align(
-            alignment: Alignment.bottomLeft,
-            child: ConfettiWidget(
-              confettiController: _confettiController,
-              blastDirection: -pi / 4,
-              emissionFrequency: 0.04,
-              numberOfParticles: 4,
-              maxBlastForce: 80,
-              minBlastForce: 40,
-              gravity: 0.15,
-              shouldLoop: false,
-              colors: const [
-                Colors.red,
-                Colors.blue,
-                Colors.green,
-                Colors.yellow,
-                Colors.pink,
-                Colors.purple,
-                Colors.orange,
-                Colors.teal,
-                Colors.cyan,
-              ],
-            ),
-          ),
-          // Bottom Right Confetti (Subtle)
-          Align(
-            alignment: Alignment.bottomRight,
-            child: ConfettiWidget(
-              confettiController: _confettiController,
-              blastDirection: -3 * pi / 4,
-              emissionFrequency: 0.04,
-              numberOfParticles: 4,
-              maxBlastForce: 80,
-              minBlastForce: 40,
-              gravity: 0.15,
-              shouldLoop: false,
-              colors: const [
-                Colors.red,
-                Colors.blue,
-                Colors.green,
-                Colors.yellow,
-                Colors.pink,
-                Colors.purple,
-                Colors.orange,
-                Colors.teal,
-                Colors.cyan,
-              ],
-            ),
-          ),
+          ..._confettiWidgets(),
         ],
       ),
     );
+    if (!mounted) return;
+    switch (action) {
+      case _CompleteAction.doubleCoins:
+        final result = await adManager.showRewardedWithLoader(context);
+        if (!mounted) return;
+        if (result == RewardResult.rewarded) {
+          await progress.addCoins(coins);
+          _toast('+$coins bonus coins!', color: AppColors.accentGold);
+          await _goNext();
+        } else {
+          _showLevelCompleteDialog(stars, coins, comboCoins);
+        }
+        break;
+      case _CompleteAction.next:
+        await _goNext();
+        break;
+      case _CompleteAction.menu:
+      case null:
+        _goToMenu();
+        break;
+    }
+  }
+
+  List<Widget> _confettiWidgets() {
+    const colors = [
+      Colors.red,
+      Colors.blue,
+      Colors.green,
+      Colors.yellow,
+      Colors.pink,
+      Colors.purple,
+      Colors.orange,
+      Colors.teal,
+      Colors.cyan,
+    ];
+    return [
+      Align(
+        alignment: Alignment.topCenter,
+        child: ConfettiWidget(
+          confettiController: _confettiController,
+          blastDirectionality: BlastDirectionality.explosive,
+          emissionFrequency: 0.08,
+          numberOfParticles: 10,
+          maxBlastForce: 70,
+          minBlastForce: 35,
+          gravity: 0.18,
+          shouldLoop: false,
+          colors: colors,
+        ),
+      ),
+      Align(
+        alignment: Alignment.bottomLeft,
+        child: ConfettiWidget(
+          confettiController: _confettiController,
+          blastDirection: -pi / 4,
+          emissionFrequency: 0.04,
+          numberOfParticles: 4,
+          maxBlastForce: 80,
+          minBlastForce: 40,
+          gravity: 0.15,
+          shouldLoop: false,
+          colors: colors,
+        ),
+      ),
+      Align(
+        alignment: Alignment.bottomRight,
+        child: ConfettiWidget(
+          confettiController: _confettiController,
+          blastDirection: -3 * pi / 4,
+          emissionFrequency: 0.04,
+          numberOfParticles: 4,
+          maxBlastForce: 80,
+          minBlastForce: 40,
+          gravity: 0.15,
+          shouldLoop: false,
+          colors: colors,
+        ),
+      ),
+    ];
+  }
+
+  // ── Game over ───────────────────────────────────────────────────────────────
+
+  bool get _hasTimer {
+    if (_isZen) return false;
+    final levelType = AppConstants.levelTypeFor(_level.levelNumber);
+    return (levelType == LevelType.god && _level.levelNumber > 100) ||
+        (levelType == LevelType.boss && _level.levelNumber > 200);
   }
 
   Future<void> _showGameOverDialog() async {
-    final levelType = AppConstants.levelTypeFor(_level.levelNumber);
-    final hasTimer = (levelType == LevelType.god && _level.levelNumber > 100) ||
-        (levelType == LevelType.boss && _level.levelNumber > 200);
-
     int continueTime = 0;
-    if (hasTimer && _gameState != null) {
+    if (_hasTimer && _gameState != null) {
       final remainingArrows =
           _gameState!.arrows.where((a) => a.state != ArrowState.sliding).length;
       continueTime =
           _calculateContinueDuration(_level.levelNumber, remainingArrows);
     }
+    final adManager = context.read<AdManager>();
+    final progress = context.read<ProgressRepository>();
+    final revivesLeft = AppConstants.maxRevivesPerAttempt - _revivesUsed;
 
-    await showDialog(
+    final action = await showDialog<_GameOverAction>(
       context: context,
       barrierDismissible: false,
-      builder: (_) => _GameOverDialog(
+      builder: (ctx) => _GameOverDialog(
         level: _level,
         isTimeout: _isTimeoutState,
         continueTime: continueTime,
-        onContinue: () {
-          // Watch rewarded ad to restore 1 life or add extra time
-          final adManager = context.read<AdManager>();
-          Navigator.pop(context);
-          bool rewarded = false;
-          adManager.showRewardedWithLoader(
-            context,
-            onRewarded: () {
-              rewarded = true;
-              if (!mounted) return;
-              setState(() {
-                _showingGameOver = false;
-                if (_isTimeoutState) {
-                  _timeRemaining = continueTime; // Add dynamic extra time
-                  _isTimeoutState = false;
-                  _gameState!.resumeFromTimeout();
-                  _startLevelTimer();
-                } else {
-                  _gameState!.restoreLife();
-                  _lives = _gameState!.lives;
-                }
-              });
-            },
-            onDismissed: () {
-              if (!rewarded && mounted) {
-                _showingGameOver = false;
-                _showGameOverDialog(); // Re-open game over dialog so player can try again or restart
-                ScaffoldMessenger.of(context).clearSnackBars();
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    content: Text(
-                      'Ad not completed. Try watching again or restart.',
-                      style: GoogleFonts.nunito(
-                        fontWeight: FontWeight.w800,
-                        color: Colors.white,
-                      ),
-                    ),
-                    backgroundColor: const Color(0xFFC0392B),
-                    behavior: SnackBarBehavior.floating,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    duration: const Duration(seconds: 2),
-                  ),
-                );
-              }
-            },
-          );
-        },
-        onRestart: () {
-          Navigator.pop(context);
-          _handleRestart();
-        },
-        onMenu: () {
-          Navigator.pop(context);
-          Navigator.pushReplacementNamed(context, '/menu');
-        },
+        revivesLeft: revivesLeft,
+        showAdContinue: adManager.adsEnabled,
+        coins: progress.coins,
+        coinCost: AppConstants.reviveCoinCost,
       ),
     );
+    if (!mounted) return;
+
+    switch (action) {
+      case _GameOverAction.continueAd:
+        final result = await adManager.showRewardedWithLoader(context);
+        if (!mounted) return;
+        if (result == RewardResult.rewarded) {
+          _applyRevive(continueTime);
+        } else {
+          _showGameOverDialog();
+        }
+        break;
+      case _GameOverAction.continueCoins:
+        if (await progress.spendCoins(AppConstants.reviveCoinCost)) {
+          _applyRevive(continueTime);
+        } else {
+          _toast('Not enough coins.', color: const Color(0xFFC0392B));
+          _showGameOverDialog();
+        }
+        break;
+      case _GameOverAction.restart:
+        await _handleRestart();
+        break;
+      case _GameOverAction.menu:
+      case null:
+        _goToMenu();
+        break;
+    }
+  }
+
+  void _applyRevive(int continueTime) {
+    if (!mounted) return;
+    _revivesUsed++;
+    setState(() {
+      _showingGameOver = false;
+      if (_isTimeoutState) {
+        _timeRemaining = continueTime;
+        _isTimeoutState = false;
+        _gameState!.resumeFromTimeout();
+        _startLevelTimer();
+      } else {
+        _gameState!.restoreLife();
+        _lives = _gameState!.lives;
+      }
+    });
   }
 
   @override
@@ -512,8 +739,11 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
     _transformationController.dispose();
     WidgetsBinding.instance.removeObserver(this);
     _levelTimer?.cancel();
+    _hintTimer?.cancel();
     _gameState?.removeListener(_onGameStateChanged);
-    _confettiController.dispose();
+    // After this frame: confetti in an open dialog still uses it until then.
+    final confetti = _confettiController;
+    WidgetsBinding.instance.addPostFrameCallback((_) => confetti.dispose());
     super.dispose();
   }
 
@@ -524,16 +754,16 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
       _isAppBackgrounded = true;
     } else if (state == AppLifecycleState.resumed) {
       _isAppBackgrounded = false;
+      // The level may still be loading (no _level yet).
+      if (!_isLevelReady || _isLoadingLevel) return;
+      // Returning from a full-screen ad is not "returning from background".
+      final ads = context.read<AdManager>();
+      if (ads.isShowingFullscreen || ads.justClosedFullscreen) return;
       // Auto-pause and show settings dialog if returned to an active timed level
-      final levelType = AppConstants.levelTypeFor(_level.levelNumber);
-      final hasTimer =
-          (levelType == LevelType.god && _level.levelNumber > 100) ||
-              (levelType == LevelType.boss && _level.levelNumber > 200);
-      if (hasTimer &&
+      if (_hasTimer &&
           !_showingComplete &&
           !_showingGameOver &&
-          !_isLoadingLevel &&
-          _isLevelReady &&
+          !_showingDeadlock &&
           !_isGamePaused) {
         _showSettingsDialog();
       }
@@ -576,18 +806,7 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
     _levelTimer?.cancel();
     _isTimeoutState = false;
 
-    final progress = context.read<ProgressRepository>();
-    if (progress.isDemoMode) {
-      _totalTime = 0;
-      _timeRemaining = 0;
-      return;
-    }
-
-    final levelType = AppConstants.levelTypeFor(_level.levelNumber);
-    final hasTimer = (levelType == LevelType.god && _level.levelNumber > 100) ||
-        (levelType == LevelType.boss && _level.levelNumber > 200);
-
-    if (hasTimer) {
+    if (_hasTimer) {
       _totalTime = _calculateLevelTimerDuration(
           _level.levelNumber, _level.arrows.length);
       _timeRemaining = _totalTime;
@@ -612,7 +831,9 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
           _isLoadingLevel ||
           !_isLevelReady ||
           _isGamePaused ||
-          _isAppBackgrounded) {
+          _showingDeadlock ||
+          _isAppBackgrounded ||
+          context.read<AdManager>().isShowingFullscreen) {
         return;
       }
 
@@ -647,6 +868,16 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
       return _LevelLoadingScreen(levelNumber: levelNum);
     }
 
+    // Timed spinners wait while a dialog or ad covers the board.
+    _gameState!.clockPaused = _isGamePaused ||
+        _showingDeadlock ||
+        _inspectingDeadlock ||
+        _isAppBackgrounded;
+
+    final effects = context.watch<ProgressRepository>().effectsEnabled &&
+        !MediaQuery.disableAnimationsOf(context);
+    _game.gridComponent?.fx.enabled = effects;
+
     final levelType = AppConstants.levelTypeFor(_level.levelNumber);
 
     // Calculate level progress
@@ -660,7 +891,8 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
 
     return Scaffold(
       body: Container(
-        decoration: BoxDecoration(gradient: AppColors.bgGradient),
+        // Flat colour, so the board's edge fades blend in exactly.
+        color: AppColors.background,
         child: SafeArea(
           child: Column(
             children: [
@@ -670,6 +902,10 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
                 levelType: levelType,
                 lives: _lives,
                 progress: progressVal,
+                mode: _mode,
+                perfectStreak: _isCampaign
+                    ? context.watch<ProgressRepository>().perfectStreak
+                    : 0,
                 onBack: () {
                   if (Navigator.canPop(context)) {
                     Navigator.pop(context);
@@ -725,6 +961,10 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
                             ),
                           ),
                         ),
+                        if (effects)
+                          Positioned.fill(
+                              child:
+                                  ComboGlow(combo: _comboVisible ? _combo : 0)),
                         // Top fade — fixed overlay, non-interactive
                         Positioned(
                           top: 0,
@@ -767,18 +1007,45 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
                             ),
                           ),
                         ),
+                        // Combo popup
+                        Positioned(
+                          top: 0,
+                          child: IgnorePointer(
+                            child: AnimatedOpacity(
+                              opacity: _comboVisible ? 1 : 0,
+                              duration: const Duration(milliseconds: 180),
+                              child: _combo < 2
+                                  ? const SizedBox.shrink()
+                                  : ComboMeter(
+                                      combo: _combo,
+                                      bonus: _comboBonus,
+                                      praise: _comboPraise,
+                                      window: _comboWindow,
+                                    ),
+                            ),
+                          ),
+                        ),
                       ],
                     );
                   },
                 ),
               ),
 
-              // ── Banner Ad (centered and sized to avoid layout warnings) ──
-              Container(
-                alignment: Alignment.center,
-                width: double.infinity,
-                height: 50,
-                child: const UnifiedBannerAd(
+              // ── Power-ups + twist legend ─────────────────────────────────
+              _ActionBar(
+                gameState: _gameState!,
+                coins: context.watch<ProgressRepository>().coins,
+                onHint: _useHint,
+                onUndo: () => _useUndo(),
+                onTwistInfo: _showTwistIntro,
+              ),
+
+              // Gap so taps near the bottom of the board can't hit the ad.
+              const SizedBox(height: 10),
+
+              // ── Banner Ad (anchored adaptive) ────────────────────────────
+              const Center(
+                child: UnifiedBannerAd(
                   admobUnitId: AppConstants.admobBannerUnitId,
                   unityPlacementId: AppConstants.unityBannerAdId,
                 ),
@@ -843,7 +1110,20 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
         animationWidget: _buildDeflectorAnimation(),
         stepText: '3/3',
       );
+    } else if (levelNum == 501) {
+      _showTutorialDialog(
+        title: 'Shell Arrows & Locks',
+        description:
+            'Hollow outline arrows belong to colored shell groups! Locked arrows have a number box in their center indicating how many group arrows must exit first.\n\nClear the free group arrows to open the lock and set it free!',
+        icon: LucideIcons.lock,
+        iconColor: AppColors.getGroupColor(20),
+        animationWidget: _buildShellTutorialAnimation(),
+        stepText: 'SHELL',
+      );
     }
+
+    // First time a level-1001+ twist appears: explain it (one dialog each).
+    _showUnseenTwistIntros();
 
     // Check for one-time 40x40 grid warning dialog
     final progressRepo = context.read<ProgressRepository>();
@@ -883,6 +1163,33 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
         );
       });
     }
+  }
+
+  Future<void> _showUnseenTwistIntros() async {
+    final progress = context.read<ProgressRepository>();
+    final present = <ArrowTwist>{
+      for (final a in _level.arrows)
+        if (a.twist != ArrowTwist.none) a.twist
+    };
+    for (final t in ArrowTwist.values) {
+      if (!present.contains(t) || progress.hasSeenTwist(t.name)) continue;
+      await progress.markTwistSeen(t.name);
+      if (!mounted) return;
+      await _showTwistIntro(t, isNew: true);
+      if (!mounted) return;
+    }
+  }
+
+  /// Explains a twist with a live preview of how the arrow looks.
+  Future<void> _showTwistIntro(ArrowTwist twist, {bool isNew = false}) async {
+    final wasPaused = _isGamePaused;
+    setState(() => _isGamePaused = true);
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: !isNew,
+      builder: (ctx) => _TwistIntroDialog(twist: twist, isNew: isNew),
+    );
+    if (mounted) setState(() => _isGamePaused = wasPaused);
   }
 
   void _show40x40WarningDialog() {
@@ -1404,6 +1711,234 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
       ),
     );
   }
+
+  Widget _buildShellTutorialAnimation() {
+    final Color shellColor = AppColors.getGroupColor(20);
+    return Container(
+      height: 120,
+      width: double.infinity,
+      decoration: BoxDecoration(
+        color: AppColors.surface,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: AppColors.surfaceLight, width: 1),
+      ),
+      child: Center(
+        child: Stack(
+          alignment: Alignment.center,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                // ── Arrow 1: Free Shell Arrow (exits UP first) ───────────────
+                Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: AppColors.background,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: shellColor, width: 2.5),
+                        boxShadow: [
+                          BoxShadow(
+                            color: shellColor.withValues(alpha: 0.25),
+                            blurRadius: 6,
+                          ),
+                        ],
+                      ),
+                      child: Icon(Icons.arrow_upward_rounded,
+                          color: shellColor, size: 22),
+                    )
+                        .animate(onPlay: (c) => c.repeat())
+                        .scale(
+                            begin: const Offset(0.9, 0.9),
+                            end: const Offset(1.05, 1.05),
+                            duration: 600.ms,
+                            curve: Curves.easeInOut)
+                        .slideY(
+                            begin: 0,
+                            end: -1.5,
+                            delay: 800.ms,
+                            duration: 500.ms)
+                        .fadeOut(delay: 900.ms, duration: 200.ms),
+                    const SizedBox(height: 4),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 6, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: shellColor.withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: Text('1. FREE SHELL',
+                          style: TextStyle(
+                              fontSize: 9,
+                              color: shellColor,
+                              fontWeight: FontWeight.w900,
+                              letterSpacing: 0.5)),
+                    ),
+                  ],
+                ),
+
+                const SizedBox(width: 32),
+
+                // ── Arrow icon / Flow Indicator ─────────────────────────────
+                Icon(
+                  Icons.arrow_forward_ios_rounded,
+                  color: AppColors.textSecondary.withValues(alpha: 0.5),
+                  size: 14,
+                ),
+
+                const SizedBox(width: 32),
+
+                // ── Arrow 2: Locked Shell Arrow (Badge in center, unlocks) ──
+                Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Stack(
+                      alignment: Alignment.center,
+                      children: [
+                        // Hollow Outline Arrow body
+                        Container(
+                          width: 50,
+                          height: 36,
+                          decoration: BoxDecoration(
+                            color: AppColors.background,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: shellColor, width: 2.5),
+                            boxShadow: [
+                              BoxShadow(
+                                color: shellColor.withValues(alpha: 0.25),
+                                blurRadius: 6,
+                              ),
+                            ],
+                          ),
+                          alignment: Alignment.centerRight,
+                          padding: const EdgeInsets.only(right: 3),
+                          child: Icon(Icons.arrow_forward_rounded,
+                              color: shellColor, size: 18),
+                        ),
+                        // Padlock Token in the CENTER of the arrow
+                        SizedBox(
+                          width: 26,
+                          height: 26,
+                          child: Stack(
+                            alignment: Alignment.center,
+                            children: [
+                              // Top Shackle
+                              Positioned(
+                                top: 1,
+                                child: Container(
+                                  width: 12,
+                                  height: 10,
+                                  decoration: BoxDecoration(
+                                    border: Border.all(
+                                        color: shellColor, width: 1.8),
+                                    borderRadius: const BorderRadius.vertical(
+                                      top: Radius.circular(6),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              // Bottom Body
+                              Positioned(
+                                bottom: 1,
+                                child: Container(
+                                  width: 20,
+                                  height: 15,
+                                  decoration: BoxDecoration(
+                                    color: shellColor,
+                                    borderRadius: BorderRadius.circular(4),
+                                    border: Border.all(
+                                        color: Colors.white, width: 1.2),
+                                    boxShadow: [
+                                      BoxShadow(
+                                        color:
+                                            Colors.black.withValues(alpha: 0.2),
+                                        blurRadius: 2,
+                                        offset: const Offset(0, 1),
+                                      ),
+                                    ],
+                                  ),
+                                  child: const Center(
+                                    child: Text(
+                                      '1',
+                                      style: TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 9.5,
+                                        fontWeight: FontWeight.w900,
+                                        height: 1.0,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        )
+                            .animate(onPlay: (c) => c.repeat())
+                            .scale(
+                                begin: const Offset(1, 1),
+                                end: const Offset(1.2, 1.2),
+                                delay: 800.ms,
+                                duration: 250.ms,
+                                curve: Curves.easeOutBack)
+                            .fadeOut(delay: 1100.ms, duration: 200.ms),
+                      ],
+                    )
+                        .animate(onPlay: (c) => c.repeat())
+                        .slideX(
+                            begin: 0,
+                            end: 1.5,
+                            delay: 1400.ms,
+                            duration: 500.ms)
+                        .fadeOut(delay: 1500.ms, duration: 200.ms),
+                    const SizedBox(height: 4),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 6, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: shellColor.withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: Text('2. UNLOCKS',
+                          style: TextStyle(
+                              fontSize: 9,
+                              color: shellColor,
+                              fontWeight: FontWeight.w900,
+                              letterSpacing: 0.5)),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+
+            // Animated Tap indicator
+            Positioned(
+              bottom: 8,
+              left: 72,
+              child: Icon(
+                Icons.touch_app_rounded,
+                color: AppColors.textPrimary.withValues(alpha: 0.8),
+                size: 22,
+              )
+                  .animate(onPlay: (c) => c.repeat())
+                  .hide()
+                  .fadeIn(delay: 200.ms, duration: 200.ms)
+                  .scale(
+                      begin: const Offset(1.2, 1.2),
+                      end: const Offset(0.9, 0.9),
+                      delay: 200.ms,
+                      duration: 350.ms,
+                      curve: Curves.easeOutBack)
+                  .fadeOut(delay: 600.ms, duration: 200.ms),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 // ── Timer Display ────────────────────────────────────────────────────────────
@@ -1432,9 +1967,7 @@ class _TimerDisplay extends StatelessWidget {
 
     final color = isLowTime
         ? const Color(0xFFCC2200) // Vibrant red/orange warning
-        : (levelType == LevelType.god
-            ? AppColors.accent
-            : AppColors.accentOrange);
+        : (levelType == LevelType.god ? AppColors.god : AppColors.boss);
 
     Widget content = Container(
       width: 140,
@@ -1518,6 +2051,8 @@ class _TopBar extends StatelessWidget {
   final double progress;
   final VoidCallback onBack;
   final VoidCallback onSettings;
+  final String mode;
+  final int perfectStreak;
 
   const _TopBar({
     required this.level,
@@ -1526,6 +2061,8 @@ class _TopBar extends StatelessWidget {
     required this.progress,
     required this.onBack,
     required this.onSettings,
+    this.mode = 'campaign',
+    this.perfectStreak = 0,
   });
 
   @override
@@ -1571,8 +2108,8 @@ class _TopBar extends StatelessWidget {
                           horizontal: 8, vertical: 2),
                       decoration: BoxDecoration(
                         color: (levelType == LevelType.god
-                                ? AppColors.accent
-                                : AppColors.accentOrange)
+                                ? AppColors.god
+                                : AppColors.boss)
                             .withValues(alpha: 0.12),
                         borderRadius: BorderRadius.circular(20),
                       ),
@@ -1584,8 +2121,8 @@ class _TopBar extends StatelessWidget {
                                 ? LucideIcons.flame
                                 : LucideIcons.zap,
                             color: levelType == LevelType.god
-                                ? AppColors.accent
-                                : AppColors.accentOrange,
+                                ? AppColors.god
+                                : AppColors.boss,
                             size: 10,
                           ),
                           const SizedBox(width: 4),
@@ -1595,8 +2132,8 @@ class _TopBar extends StatelessWidget {
                               fontSize: 9,
                               fontWeight: FontWeight.w900,
                               color: levelType == LevelType.god
-                                  ? AppColors.accent
-                                  : AppColors.accentOrange,
+                                  ? AppColors.god
+                                  : AppColors.boss,
                               letterSpacing: 1.0,
                             ),
                           ),
@@ -1604,10 +2141,31 @@ class _TopBar extends StatelessWidget {
                       ),
                     ),
                   ),
+                if (mode != 'campaign')
+                  Container(
+                    margin: const EdgeInsets.only(bottom: 4),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: AppColors.primary.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(20),
+                    ),
+                    child: Text(
+                      mode == 'daily' ? 'DAILY PUZZLE' : 'ZEN · NO HEARTS',
+                      style: GoogleFonts.nunito(
+                        fontSize: 9,
+                        fontWeight: FontWeight.w900,
+                        color: AppColors.primary,
+                        letterSpacing: 1.0,
+                      ),
+                    ),
+                  ),
                 FittedBox(
                   fit: BoxFit.scaleDown,
                   child: Text(
-                    'Level ${level.levelNumber}',
+                    perfectStreak >= 2
+                        ? 'Level ${level.levelNumber}  🔥$perfectStreak'
+                        : 'Level ${level.levelNumber}',
                     style: GoogleFonts.nunito(
                       fontSize: 18,
                       fontWeight: FontWeight.w900,
@@ -1623,8 +2181,9 @@ class _TopBar extends StatelessWidget {
                   height: 10.0,
                 ),
                 const SizedBox(height: 6),
-                // Lives bar centered below the progress bar
-                LivesBar(lives: lives, maxLives: AppConstants.maxLives),
+                // Lives bar centered below the progress bar (none in Zen)
+                if (mode != 'zen')
+                  LivesBar(lives: lives, maxLives: AppConstants.maxLives),
               ],
             ),
           ),
@@ -1654,36 +2213,18 @@ class _TopBar extends StatelessWidget {
   }
 }
 
-// ── Level Complete Dialog ─────────────────────────────────────────────────────
+// ── Dialog results ────────────────────────────────────────────────────────────
 
-class _LevelCompleteDialog extends StatelessWidget {
-  final LevelModel level;
-  final int stars;
-  final int score;
-  final VoidCallback onNextLevel;
-  final VoidCallback onMenu;
-  final VoidCallback onDoubleCoins;
+enum _CompleteAction { next, doubleCoins, menu }
 
-  const _LevelCompleteDialog({
-    required this.level,
-    required this.stars,
-    required this.score,
-    required this.onNextLevel,
-    required this.onMenu,
-    required this.onDoubleCoins,
-  });
+enum _GameOverAction { continueAd, continueCoins, restart, menu }
 
-  bool get _showAds =>
-      AppConstants.enableAdMob ||
-      AppConstants.enableUnityAds ||
-      AppConstants.enableAppLovin;
+enum _DeadlockAction { undo, restart, inspect, menu }
 
-  @override
-  Widget build(BuildContext context) {
-    return Dialog(
+Widget _dialogShell({required Widget child}) => Dialog(
       backgroundColor: Colors.transparent,
       child: Container(
-        padding: const EdgeInsets.all(28),
+        padding: const EdgeInsets.all(26),
         decoration: BoxDecoration(
           color: AppColors.background,
           borderRadius: BorderRadius.circular(28),
@@ -1694,27 +2235,80 @@ class _LevelCompleteDialog extends StatelessWidget {
                 blurRadius: 32),
           ],
         ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              LucideIcons.partyPopper,
-              color: AppColors.primary,
-              size: 52,
-            ).animate().scale(
-                begin: const Offset(0, 0),
-                end: const Offset(1, 1),
-                duration: 400.ms,
-                curve: Curves.elasticOut),
-            const SizedBox(height: 12),
-            Text('Level Complete!',
-                style: GoogleFonts.nunito(
-                    fontSize: 26,
-                    fontWeight: FontWeight.w900,
-                    color: AppColors.textPrimary)),
-            const SizedBox(height: 16),
+        child: child,
+      ),
+    );
 
-            // Stars
+Widget _menuTextButton(
+        BuildContext context, String label, VoidCallback onTap) =>
+    TextButton(
+      onPressed: () {
+        AudioManager.instance.playClick();
+        onTap();
+      },
+      child: Text(label,
+          style: GoogleFonts.nunito(color: AppColors.textSecondary)),
+    );
+
+// ── Level Complete Dialog ─────────────────────────────────────────────────────
+
+class _LevelCompleteDialog extends StatelessWidget {
+  final LevelModel level;
+  final int stars;
+  final int coins;
+  final int comboCoins;
+  final String mode;
+  final bool isFinalLevel;
+  final int perfectStreak;
+  final int dailyStreak;
+  final bool showDouble;
+
+  const _LevelCompleteDialog({
+    required this.level,
+    required this.stars,
+    required this.coins,
+    required this.comboCoins,
+    required this.mode,
+    required this.isFinalLevel,
+    required this.perfectStreak,
+    required this.dailyStreak,
+    required this.showDouble,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final isDaily = mode == 'daily';
+    final isZen = mode == 'zen';
+    final showFinal = mode == 'campaign' && isFinalLevel;
+
+    return _dialogShell(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            isDaily ? LucideIcons.calendarCheck : LucideIcons.partyPopper,
+            color: AppColors.primary,
+            size: 52,
+          ).animate().scale(
+              begin: const Offset(0, 0),
+              end: const Offset(1, 1),
+              duration: 400.ms,
+              curve: Curves.elasticOut),
+          const SizedBox(height: 12),
+          Text(
+              isDaily
+                  ? 'Daily Puzzle Solved!'
+                  : isZen
+                      ? 'Nicely Done!'
+                      : 'Level Complete!',
+              textAlign: TextAlign.center,
+              style: GoogleFonts.nunito(
+                  fontSize: 26,
+                  fontWeight: FontWeight.w900,
+                  color: AppColors.textPrimary)),
+          const SizedBox(height: 16),
+
+          if (!isZen)
             Row(
               mainAxisAlignment: MainAxisAlignment.center,
               children: List.generate(
@@ -1731,121 +2325,140 @@ class _LevelCompleteDialog extends StatelessWidget {
                           size: 38,
                         ),
                       )
-                          .animate(delay: Duration(milliseconds: 200 + i * 150))
+                          .animate(delay: Duration(milliseconds: 260 + i * 220))
                           .scale(
                               begin: const Offset(0, 0),
                               end: const Offset(1, 1),
                               curve: Curves.elasticOut)),
             ),
-            const SizedBox(height: 20),
+          const SizedBox(height: 16),
 
-            // Score
-            Container(
-              padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 24),
-              decoration: BoxDecoration(
-                color: AppColors.accentGold.withValues(alpha: 0.1),
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(
-                    color: AppColors.accentGold.withValues(alpha: 0.3)),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Icon(
-                    LucideIcons.coins,
-                    color: Color(0xFFE2B93C),
-                    size: 22,
-                  ),
-                  const SizedBox(width: 8),
-                  Text('+$score',
-                      style: GoogleFonts.nunito(
-                          fontSize: 22,
-                          fontWeight: FontWeight.w800,
-                          color: AppColors.accentGold)),
-                ],
-              ),
+          // Coins earned
+          Container(
+            padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 24),
+            decoration: BoxDecoration(
+              color: AppColors.accentGold.withValues(alpha: 0.1),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(
+                  color: AppColors.accentGold.withValues(alpha: 0.3)),
             ),
-            const SizedBox(height: 24),
-
-            // Next Level button or Game Completed message
-            if (level.levelNumber == 500) ...[
-              Container(
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  color: AppColors.accentGold.withValues(alpha: 0.15),
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(
-                      color: AppColors.accentGold.withValues(alpha: 0.4),
-                      width: 1.5),
-                ),
-                child: Column(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  mainAxisSize: MainAxisSize.min,
                   children: [
-                    Icon(
-                      LucideIcons.trophy,
-                      color: AppColors.accentGold,
-                      size: 32,
-                    ).animate(onPlay: (c) => c.repeat()).scale(
-                        begin: const Offset(0.9, 0.9),
-                        end: const Offset(1.1, 1.1),
-                        duration: 1.seconds,
-                        curve: Curves.easeInOut),
-                    const SizedBox(height: 10),
-                    Text(
-                      'You Finished the Game!',
-                      textAlign: TextAlign.center,
-                      style: GoogleFonts.nunito(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w900,
-                        color: AppColors.accentGold,
-                      ),
-                    ),
-                    const SizedBox(height: 6),
-                    Text(
-                      'Congratulations! You\'ve solved all 500 challenges. Stay tuned for more levels coming soon!',
-                      textAlign: TextAlign.center,
-                      style: GoogleFonts.nunito(
-                        fontSize: 13,
-                        color: AppColors.textSecondary,
-                        height: 1.3,
-                      ),
+                    const Icon(LucideIcons.coins,
+                        color: Color(0xFFE2B93C), size: 22),
+                    const SizedBox(width: 8),
+                    TweenAnimationBuilder<double>(
+                      tween: Tween(begin: 0, end: 1),
+                      duration: const Duration(milliseconds: 1600),
+                      // Counts up once the stars have landed.
+                      curve: const Interval(0.55, 1, curve: Curves.easeOut),
+                      builder: (_, t, __) => Text(
+                          '+${((coins + comboCoins) * t).round()}',
+                          style: GoogleFonts.nunito(
+                              fontSize: 22,
+                              fontWeight: FontWeight.w800,
+                              color: AppColors.accentGold)),
                     ),
                   ],
                 ),
-              ),
-              const SizedBox(height: 20),
-            ] else ...[
-              _DialogButton(
-                label: 'Next Level',
-                icon: Icons.play_arrow_rounded,
-                gradient: AppColors.primaryGradient,
-                onTap: onNextLevel,
-              ),
-              const SizedBox(height: 10),
-            ],
+                if (comboCoins > 0)
+                  Text('includes +$comboCoins combo bonus',
+                      style: GoogleFonts.nunito(
+                          fontSize: 12, color: AppColors.textSecondary)),
+              ],
+            ),
+          ),
 
-            // Double coins (rewarded ad)
-            if (_showAds) ...[
-              _DialogButton(
-                label: 'Double Coins',
-                icon: LucideIcons.clapperboard,
-                gradient: AppColors.secondaryGradient,
-                textColor: AppColors.textPrimary,
-                iconColor: AppColors.textPrimary,
-                onTap: onDoubleCoins,
-              ),
-              const SizedBox(height: 10),
-            ],
-
-            TextButton(
-              onPressed: () {
-                AudioManager.instance.playClick();
-                onMenu();
-              },
-              child: Text('Back to Menu',
-                  style: GoogleFonts.nunito(color: AppColors.textSecondary)),
+          if (perfectStreak >= 2 || dailyStreak >= 2) ...[
+            const SizedBox(height: 10),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(LucideIcons.flame, color: AppColors.streakFire, size: 18),
+                const SizedBox(width: 6),
+                Text(
+                  dailyStreak >= 2
+                      ? '$dailyStreak-day daily streak'
+                      : 'No-mistake streak: $perfectStreak',
+                  style: GoogleFonts.nunito(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w800,
+                      color: AppColors.textPrimary),
+                ),
+              ],
             ),
           ],
-        ),
+          const SizedBox(height: 22),
+
+          if (showFinal) ...[
+            Container(
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: AppColors.accentGold.withValues(alpha: 0.15),
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(
+                    color: AppColors.accentGold.withValues(alpha: 0.4),
+                    width: 1.5),
+              ),
+              child: Column(
+                children: [
+                  Icon(LucideIcons.trophy,
+                          color: AppColors.accentGold, size: 32)
+                      .animate(onPlay: (c) => c.repeat())
+                      .scale(
+                          begin: const Offset(0.9, 0.9),
+                          end: const Offset(1.1, 1.1),
+                          duration: 1.seconds,
+                          curve: Curves.easeInOut),
+                  const SizedBox(height: 10),
+                  Text('You Finished Every Level!',
+                      textAlign: TextAlign.center,
+                      style: GoogleFonts.nunito(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w900,
+                          color: AppColors.accentGold)),
+                  const SizedBox(height: 6),
+                  Text(
+                    'All ${LevelRepository.totalLevels} levels cleared. Try the Daily Puzzle and Zen mode while new levels are on the way!',
+                    textAlign: TextAlign.center,
+                    style: GoogleFonts.nunito(
+                        fontSize: 13,
+                        color: AppColors.textSecondary,
+                        height: 1.3),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 20),
+          ] else ...[
+            _DialogButton(
+              label: isDaily ? 'Done' : 'Next Level',
+              icon: isDaily ? Icons.check_rounded : Icons.play_arrow_rounded,
+              gradient: AppColors.primaryGradient,
+              onTap: () => Navigator.pop(context, _CompleteAction.next),
+            ),
+            const SizedBox(height: 10),
+          ],
+
+          if (showDouble) ...[
+            _DialogButton(
+              label: 'Watch Ad: Double Coins',
+              icon: LucideIcons.clapperboard,
+              gradient: AppColors.secondaryGradient,
+              textColor: AppColors.textPrimary,
+              iconColor: AppColors.textPrimary,
+              onTap: () => Navigator.pop(context, _CompleteAction.doubleCoins),
+            ),
+            const SizedBox(height: 10),
+          ],
+
+          _menuTextButton(context, 'Back to Menu',
+              () => Navigator.pop(context, _CompleteAction.menu)),
+        ],
       ),
     );
   }
@@ -1857,96 +2470,92 @@ class _GameOverDialog extends StatelessWidget {
   final LevelModel level;
   final bool isTimeout;
   final int continueTime;
-  final VoidCallback onContinue;
-  final VoidCallback onRestart;
-  final VoidCallback onMenu;
+  final int revivesLeft;
+  final bool showAdContinue;
+  final int coins;
+  final int coinCost;
 
   const _GameOverDialog({
     required this.level,
     this.isTimeout = false,
     this.continueTime = 0,
-    required this.onContinue,
-    required this.onRestart,
-    required this.onMenu,
+    required this.revivesLeft,
+    required this.showAdContinue,
+    required this.coins,
+    required this.coinCost,
   });
-
-  bool get _showAds =>
-      AppConstants.enableAdMob ||
-      AppConstants.enableUnityAds ||
-      AppConstants.enableAppLovin;
 
   @override
   Widget build(BuildContext context) {
-    return Dialog(
-      backgroundColor: Colors.transparent,
-      child: Container(
-        padding: const EdgeInsets.all(28),
-        decoration: BoxDecoration(
-          color: AppColors.background,
-          borderRadius: BorderRadius.circular(28),
-          border: Border.all(color: AppColors.surfaceLight, width: 3),
-          boxShadow: [
-            BoxShadow(
-                color: AppColors.primary.withValues(alpha: 0.15),
-                blurRadius: 32),
-          ],
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              isTimeout ? LucideIcons.hourglass : LucideIcons.heartOff,
-              color: AppColors.accent,
-              size: 52,
-            ).animate().shake(duration: 500.ms),
-            const SizedBox(height: 12),
-            Text(isTimeout ? 'Out of Time!' : 'Out of Lives!',
-                style: GoogleFonts.nunito(
-                    fontSize: 26,
-                    fontWeight: FontWeight.w900,
-                    color: AppColors.textPrimary)),
-            const SizedBox(height: 20),
-            // Continue with ad
-            if (_showAds) ...[
-              Text(
-                  isTimeout
-                      ? 'Watch an ad to get +$continueTime seconds and continue'
-                      : 'Watch an ad to get 1 more life and continue',
-                  style: GoogleFonts.nunito(
-                      fontSize: 13, color: AppColors.textSecondary)),
-              const SizedBox(height: 28),
-              _DialogButton(
-                label: isTimeout
-                    ? 'Get +$continueTime Seconds & Continue'
-                    : 'Get 1 More Life & Continue',
-                icon: LucideIcons.clapperboard,
-                gradient: AppColors.successGradient,
-                onTap: onContinue,
-              ),
-              const SizedBox(height: 10),
-            ],
+    final canRevive = revivesLeft > 0;
+    final reward = isTimeout ? '+$continueTime seconds' : '1 more heart';
 
-            // Restart (all lives back)
+    return _dialogShell(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            isTimeout ? LucideIcons.hourglass : LucideIcons.heartOff,
+            color: AppColors.heartRed,
+            size: 52,
+          ).animate().shake(duration: 500.ms),
+          const SizedBox(height: 12),
+          Text(isTimeout ? 'Out of Time!' : 'Out of Lives!',
+              style: GoogleFonts.nunito(
+                  fontSize: 26,
+                  fontWeight: FontWeight.w900,
+                  color: AppColors.textPrimary)),
+          const SizedBox(height: 10),
+          Text(
+            canRevive
+                ? 'Continue with $reward ($revivesLeft ${revivesLeft == 1 ? 'continue' : 'continues'} left).'
+                : 'No continues left for this attempt.',
+            textAlign: TextAlign.center,
+            style: GoogleFonts.nunito(
+                fontSize: 13, color: AppColors.textSecondary),
+          ),
+          const SizedBox(height: 22),
+          if (canRevive && showAdContinue) ...[
             _DialogButton(
-              label: 'Restart Level',
-              icon: Icons.refresh_rounded,
-              gradient: AppColors.secondaryGradient,
-              textColor: AppColors.textPrimary,
-              iconColor: AppColors.textPrimary,
-              onTap: onRestart,
+              label: 'Watch Ad: $reward',
+              icon: LucideIcons.clapperboard,
+              gradient: AppColors.successGradient,
+              onTap: () => Navigator.pop(context, _GameOverAction.continueAd),
             ),
             const SizedBox(height: 10),
-
-            TextButton(
-              onPressed: () {
-                AudioManager.instance.playClick();
-                onMenu();
-              },
-              child: Text('Main Menu',
-                  style: GoogleFonts.nunito(color: AppColors.textSecondary)),
-            ),
           ],
-        ),
+          if (canRevive) ...[
+            Opacity(
+              opacity: coins >= coinCost ? 1 : 0.45,
+              child: _DialogButton(
+                label: 'Use $coinCost coins (you have $coins)',
+                icon: LucideIcons.coins,
+                gradient: AppColors.secondaryGradient,
+                textColor: AppColors.textPrimary,
+                iconColor: AppColors.accentGold,
+                onTap: () {
+                  if (coins >= coinCost) {
+                    Navigator.pop(context, _GameOverAction.continueCoins);
+                  }
+                },
+              ),
+            ),
+            const SizedBox(height: 10),
+          ],
+          _DialogButton(
+            label: 'Restart Level',
+            icon: Icons.refresh_rounded,
+            gradient: canRevive
+                ? AppColors.secondaryGradient
+                : AppColors.primaryGradient,
+            textColor: canRevive ? AppColors.textPrimary : Colors.white,
+            iconColor: canRevive ? AppColors.textPrimary : Colors.white,
+            onTap: () => Navigator.pop(context, _GameOverAction.restart),
+          ),
+          const SizedBox(height: 6),
+          _menuTextButton(context, 'Main Menu',
+              () => Navigator.pop(context, _GameOverAction.menu)),
+        ],
       ),
     );
   }
@@ -1956,96 +2565,383 @@ class _GameOverDialog extends StatelessWidget {
 
 class _DeadlockDialog extends StatelessWidget {
   final LevelModel level;
-  final VoidCallback onRestart;
-  final VoidCallback onMenu;
-  final VoidCallback onInspect;
+  final bool canUndo;
+  final int undoCost;
 
   const _DeadlockDialog({
     required this.level,
-    required this.onRestart,
-    required this.onMenu,
-    required this.onInspect,
+    required this.canUndo,
+    required this.undoCost,
   });
 
   @override
   Widget build(BuildContext context) {
-    return Dialog(
-      backgroundColor: Colors.transparent,
-      child: Container(
-        padding: const EdgeInsets.all(28),
-        decoration: BoxDecoration(
-          color: AppColors.background,
-          borderRadius: BorderRadius.circular(28),
-          border: Border.all(color: AppColors.surfaceLight, width: 3),
-          boxShadow: [
-            BoxShadow(
-              color: AppColors.primary.withValues(alpha: 0.15),
-              blurRadius: 32,
+    return _dialogShell(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(LucideIcons.alertTriangle,
+                  color: AppColors.accentOrange, size: 52)
+              .animate()
+              .shake(duration: 600.ms),
+          const SizedBox(height: 12),
+          Text('Deadlock Reached!',
+              textAlign: TextAlign.center,
+              style: GoogleFonts.nunito(
+                  fontSize: 24,
+                  fontWeight: FontWeight.w900,
+                  color: AppColors.textPrimary)),
+          const SizedBox(height: 14),
+          Text(
+            canUndo
+                ? 'No arrow can escape any more. Undo your last move and try a different order, or restart.'
+                : 'All remaining arrows are blocked. Trace the paths and see which arrows must escape first!',
+            textAlign: TextAlign.center,
+            style: GoogleFonts.nunito(
+                fontSize: 14, color: AppColors.textSecondary, height: 1.4),
+          ),
+          const SizedBox(height: 24),
+          if (canUndo) ...[
+            _DialogButton(
+              label: 'Undo Last Move ($undoCost coins or ad)',
+              icon: LucideIcons.undo2,
+              gradient: AppColors.successGradient,
+              onTap: () => Navigator.pop(context, _DeadlockAction.undo),
             ),
+            const SizedBox(height: 10),
           ],
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              LucideIcons.alertTriangle,
-              color: AppColors.accentOrange,
-              size: 52,
-            ).animate().shake(duration: 600.ms),
-            const SizedBox(height: 12),
-            Text(
-              'Deadlock Reached!',
-              textAlign: TextAlign.center,
-              style: GoogleFonts.nunito(
-                fontSize: 24,
-                fontWeight: FontWeight.w900,
-                color: AppColors.textPrimary,
-              ),
-            ),
-            const SizedBox(height: 16),
-            Text(
-              'All remaining arrows are blocked. This can happen if they are cleared in the wrong sequence.\n\n💡 Hint: Try to trace the paths and see which arrows must escape first to clear the way for others!',
-              textAlign: TextAlign.center,
-              style: GoogleFonts.nunito(
-                fontSize: 14,
-                color: AppColors.textSecondary,
-                height: 1.4,
-              ),
-            ),
-            const SizedBox(height: 28),
+          _DialogButton(
+            label: 'Restart Level',
+            icon: Icons.refresh_rounded,
+            gradient: AppColors.primaryGradient,
+            onTap: () => Navigator.pop(context, _DeadlockAction.restart),
+          ),
+          const SizedBox(height: 10),
+          _DialogButton(
+            label: 'Inspect Board',
+            icon: LucideIcons.eye,
+            gradient: AppColors.secondaryGradient,
+            textColor: AppColors.textPrimary,
+            iconColor: AppColors.textPrimary,
+            onTap: () => Navigator.pop(context, _DeadlockAction.inspect),
+          ),
+          const SizedBox(height: 6),
+          _menuTextButton(context, 'Back to Menu',
+              () => Navigator.pop(context, _DeadlockAction.menu)),
+        ],
+      ),
+    );
+  }
+}
 
-            // Restart Level
-            _DialogButton(
-              label: 'Restart Level',
-              icon: Icons.refresh_rounded,
-              gradient: AppColors.primaryGradient,
-              onTap: onRestart,
-            ),
-            const SizedBox(height: 10),
+// ── Power-up bar + twist legend ───────────────────────────────────────────────
 
-            // Inspect Board
-            _DialogButton(
-              label: 'Inspect Board',
-              icon: LucideIcons.eye,
-              gradient: AppColors.secondaryGradient,
-              textColor: AppColors.textPrimary,
-              iconColor: AppColors.textPrimary,
-              onTap: onInspect,
-            ),
-            const SizedBox(height: 10),
+class _ActionBar extends StatelessWidget {
+  final GameState gameState;
+  final int coins;
+  final VoidCallback onHint;
+  final VoidCallback onUndo;
+  final void Function(ArrowTwist) onTwistInfo;
 
-            TextButton(
-              onPressed: () {
+  const _ActionBar({
+    required this.gameState,
+    required this.coins,
+    required this.onHint,
+    required this.onUndo,
+    required this.onTwistInfo,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final twists = [
+      for (final t in ArrowTwist.values)
+        if (gameState.activeTwists.contains(t)) t
+    ];
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      child: Row(
+        children: [
+          _PowerButton(
+            icon: LucideIcons.lightbulb,
+            label: 'Hint',
+            cost: AppConstants.hintCost,
+            affordable: coins >= AppConstants.hintCost,
+            enabled: !gameState.isComplete && !gameState.isGameOver,
+            onTap: onHint,
+          ),
+          const SizedBox(width: 8),
+          _PowerButton(
+            icon: LucideIcons.undo2,
+            label: 'Undo',
+            cost: AppConstants.undoCost,
+            affordable: coins >= AppConstants.undoCost,
+            enabled: gameState.canUndo,
+            onTap: onUndo,
+          ),
+          const SizedBox(width: 6),
+          // Legend: one chip per twist on the board. Tap for the rules.
+          Expanded(
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerRight,
+              child: Row(children: [
+                for (final t in twists)
+                  Padding(
+                    padding: const EdgeInsets.only(left: 6),
+                    child: GestureDetector(
+                      onTap: () {
+                        AudioManager.instance.playClick();
+                        onTwistInfo(t);
+                      },
+                      child: Tooltip(
+                        message: t.title,
+                        child: Container(
+                          padding: const EdgeInsets.all(3),
+                          decoration: BoxDecoration(
+                            color: AppColors.surfaceLight,
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                                color: TwistArt.accentFor(t)
+                                    .withValues(alpha: 0.5),
+                                width: 1.5),
+                          ),
+                          child: SizedBox(
+                            width: 28,
+                            height: 28,
+                            child: CustomPaint(painter: TwistBadgePainter(t)),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+              ]),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PowerButton extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final int cost;
+  final bool affordable;
+  final bool enabled;
+  final VoidCallback onTap;
+
+  const _PowerButton({
+    required this.icon,
+    required this.label,
+    required this.cost,
+    required this.affordable,
+    required this.enabled,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Opacity(
+      opacity: enabled ? 1 : 0.4,
+      child: GestureDetector(
+        onTap: enabled
+            ? () {
                 AudioManager.instance.playClick();
-                onMenu();
-              },
-              child: Text(
-                'Back to Menu',
-                style: GoogleFonts.nunito(color: AppColors.textSecondary),
-              ),
-            ),
-          ],
+                onTap();
+              }
+            : null,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          decoration: BoxDecoration(
+            color: AppColors.surfaceLight,
+            borderRadius: BorderRadius.circular(14),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 18, color: AppColors.textPrimary),
+              const SizedBox(width: 5),
+              Text(label,
+                  style: GoogleFonts.nunito(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w800,
+                      color: AppColors.textPrimary)),
+              const SizedBox(width: 6),
+              // Price: coins when affordable, otherwise "watch an ad".
+              if (affordable) ...[
+                const Icon(LucideIcons.coins,
+                    size: 13, color: Color(0xFFE2B93C)),
+                const SizedBox(width: 2),
+                Text('$cost',
+                    style: GoogleFonts.nunito(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w800,
+                        color: AppColors.accentGold)),
+              ] else
+                Icon(LucideIcons.clapperboard,
+                    size: 14, color: AppColors.textSecondary),
+            ],
+          ),
         ),
+      ),
+    );
+  }
+}
+
+// ── Twist intro dialog ────────────────────────────────────────────────────────
+
+class _TwistIntroDialog extends StatefulWidget {
+  final ArrowTwist twist;
+  final bool isNew;
+  const _TwistIntroDialog({required this.twist, required this.isNew});
+
+  @override
+  State<_TwistIntroDialog> createState() => _TwistIntroDialogState();
+}
+
+class _TwistIntroDialogState extends State<_TwistIntroDialog>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _ctrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl =
+        AnimationController(vsync: this, duration: const Duration(seconds: 4))
+          ..repeat();
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  String get _beforeLabel {
+    switch (widget.twist) {
+      case ArrowTwist.ice:
+        return 'Frozen';
+      case ArrowTwist.spinner:
+        return 'Turns on every escape';
+      case ArrowTwist.clockwork:
+        return 'Turns every few seconds';
+      case ArrowTwist.countdown:
+        return 'Counting down';
+      case ArrowTwist.ghost:
+        return 'Ghost';
+      case ArrowTwist.none:
+        return '';
+    }
+  }
+
+  String get _afterLabel {
+    switch (widget.twist) {
+      case ArrowTwist.ice:
+        return 'Thawed: plays normally';
+      case ArrowTwist.countdown:
+        return 'Almost out: hurry!';
+      case ArrowTwist.ghost:
+        return 'Passes through arrows';
+      case ArrowTwist.spinner:
+      case ArrowTwist.clockwork:
+      case ArrowTwist.none:
+        return '';
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = widget.twist;
+    final accent = TwistArt.accentFor(t);
+    return _dialogShell(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (widget.isNew)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+              decoration: BoxDecoration(
+                color: accent.withValues(alpha: 0.1),
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(color: accent.withValues(alpha: 0.3)),
+              ),
+              child: Text('NEW TWIST',
+                  style: GoogleFonts.nunito(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w900,
+                      color: accent,
+                      letterSpacing: 1.5)),
+            ),
+          const SizedBox(height: 14),
+          SizedBox(
+            width: 56,
+            height: 56,
+            child: CustomPaint(painter: TwistBadgePainter(t, value: 5)),
+          ),
+          const SizedBox(height: 10),
+          Text(t.title,
+              style: GoogleFonts.nunito(
+                  fontSize: 22,
+                  fontWeight: FontWeight.w900,
+                  color: AppColors.textPrimary)),
+          const SizedBox(height: 14),
+          // Live previews: how it looks now, and after its rule kicks in.
+          AnimatedBuilder(
+            animation: _ctrl,
+            builder: (context, _) {
+              final time = _ctrl.value * 4;
+              Widget preview(bool alt, String label) => Column(
+                    children: [
+                      SizedBox(
+                        height: 46,
+                        width: double.infinity,
+                        child: CustomPaint(
+                          painter: TwistArrowPreviewPainter(
+                            twist: t,
+                            baseColor: AppColors.arrowUp,
+                            background: AppColors.background,
+                            time: time,
+                            altState: alt,
+                          ),
+                        ),
+                      ),
+                      Text(label,
+                          style: GoogleFonts.nunito(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              color: AppColors.textSecondary)),
+                    ],
+                  );
+              return Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: AppColors.surface,
+                  borderRadius: BorderRadius.circular(16),
+                ),
+                child: Column(children: [
+                  preview(false, _beforeLabel),
+                  if (_afterLabel.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    preview(true, _afterLabel),
+                  ],
+                ]),
+              );
+            },
+          ),
+          const SizedBox(height: 14),
+          Text(t.description,
+              textAlign: TextAlign.center,
+              style: GoogleFonts.nunito(
+                  fontSize: 14, color: AppColors.textSecondary, height: 1.4)),
+          const SizedBox(height: 20),
+          _DialogButton(
+            label: 'Got It!',
+            icon: Icons.check_rounded,
+            gradient: AppColors.primaryGradient,
+            onTap: () => Navigator.pop(context),
+          ),
+        ],
       ),
     );
   }
@@ -2103,9 +2999,7 @@ class _DialogButton extends StatelessWidget {
 }
 
 class _GameSettingsDialog extends StatelessWidget {
-  final VoidCallback onRestart;
-
-  const _GameSettingsDialog({required this.onRestart});
+  const _GameSettingsDialog();
 
   @override
   Widget build(BuildContext context) {
@@ -2172,7 +3066,7 @@ class _GameSettingsDialog extends StatelessWidget {
               label: 'Restart Level',
               icon: LucideIcons.rotateCcw,
               gradient: AppColors.primaryGradient,
-              onTap: onRestart,
+              onTap: () => Navigator.pop(context, true),
             ),
             const SizedBox(height: 10),
 

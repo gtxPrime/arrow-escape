@@ -6,6 +6,7 @@ import '../../core/app_colors.dart';
 import '../../core/constants.dart';
 import '../../data/repositories/progress_repository.dart';
 import '../../core/audio_manager.dart';
+import '../../ads/ad_manager.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
 class SettingsScreen extends StatelessWidget {
@@ -106,6 +107,18 @@ class SettingsScreen extends StatelessWidget {
                         ),
                       ),
                       _SettingsTile(
+                        icon: Icons.auto_awesome_outlined,
+                        label: 'Visual Effects',
+                        trailing: Switch(
+                          value: progress.effectsEnabled,
+                          onChanged: (val) {
+                            AudioManager.instance.playClick();
+                            progress.setEffectsEnabled(val);
+                          },
+                          activeThumbColor: AppColors.primary,
+                        ),
+                      ),
+                      _SettingsTile(
                         icon: Icons.brightness_medium_outlined,
                         label: 'Theme Mode',
                         trailing: DropdownButtonHideUnderline(
@@ -149,6 +162,23 @@ class SettingsScreen extends StatelessWidget {
                         trailing: Icon(Icons.chevron_right_rounded,
                             color: AppColors.textSecondary),
                         onTap: () => _launchUrl(_privacyPolicyUrl),
+                      ),
+                      // GDPR/UMP: only shown where the consent SDK requires it.
+                      FutureBuilder<bool>(
+                        future: context
+                            .read<AdManager>()
+                            .isPrivacyOptionsRequired(),
+                        builder: (context, snap) => snap.data == true
+                            ? _SettingsTile(
+                                icon: Icons.tune_rounded,
+                                label: 'Ad Privacy Choices',
+                                trailing: Icon(Icons.chevron_right_rounded,
+                                    color: AppColors.textSecondary),
+                                onTap: () => context
+                                    .read<AdManager>()
+                                    .showPrivacyOptions(),
+                              )
+                            : const SizedBox.shrink(),
                       ),
                       _SettingsTile(
                         icon: Icons.star_outline_rounded,

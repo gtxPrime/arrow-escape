@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'dart:convert';
@@ -27,6 +28,7 @@ class ProgressRepository extends ChangeNotifier {
   bool _soundEnabled = true;
   bool _musicEnabled = true;
   bool _vibrationEnabled = true;
+  bool _effectsEnabled = true;
   ThemeMode _themeMode = ThemeMode.system;
 
   // 40x40 warning state
@@ -35,39 +37,89 @@ class ProgressRepository extends ChangeNotifier {
   // Zoom hint state
   bool _hasSeenZoomHint = false;
 
-  // Demo Mode
-  bool _isDemoMode = false;
+  // Demo mode: every level is unlocked so new levels can be tested. Tied to
+  // debug builds, so it can never ship. Hearts, timers and coins stay real.
+  final bool _isDemoMode = kDebugMode;
+
+  // Perfect (no-mistake) level streak
+  int _perfectStreak = 0;
+  int _bestPerfectStreak = 0;
+
+  // Daily puzzle
+  String? _dailyDoneDate; // yyyy-mm-dd of the last completed daily puzzle
+  int _dailyStreak = 0;
+
+  // Login streak that broke since the last session (offer to save it)
+  int _pendingBrokenStreak = 0;
+
+  // Twist intro dialogs already shown (ArrowTwist.name)
+  final Set<String> _seenTwists = {};
 
   // ── Getters ──────────────────────────────────────────────────────────────────
   bool get isDemoMode => _isDemoMode;
-  int get lives => _isDemoMode ? 999 : _lives;
+  int get lives => _lives;
   int get maxLives => AppConstants.maxLives;
   int get currentLevel => _currentLevel;
-  int get highestUnlockedLevel => _isDemoMode ? 500 : _highestUnlockedLevel;
+  int get highestUnlockedLevel => _highestUnlockedLevel;
   int get totalScore => _totalScore;
   int get coins => _coins;
   int get streakDays => _streakDays;
   DateTime? get lastPlayedDate => _lastPlayedDate;
-  bool get hasLives => _isDemoMode ? true : _lives > 0;
-  bool get livesAreFull => _isDemoMode ? true : _lives >= AppConstants.maxLives;
+  bool get hasLives => _lives > 0;
+  bool get livesAreFull => _lives >= AppConstants.maxLives;
 
   bool get soundEnabled => _soundEnabled;
   bool get musicEnabled => _musicEnabled;
   bool get vibrationEnabled => _vibrationEnabled;
+
+  /// Sparks, board shake and combo glow.
+  bool get effectsEnabled => _effectsEnabled;
   ThemeMode get themeMode => _themeMode;
   bool get hasSeen40x40Warning => _hasSeen40x40Warning;
   bool get hasSeenZoomHint => _hasSeenZoomHint;
 
+  int get completedLevels => _levelResults.length;
+  int get totalStars =>
+      _levelResults.values.fold(0, (sum, r) => sum + r.stars);
+
   int getStarsForLevel(int level) => _levelResults[level]?.stars ?? 0;
+
+  int get perfectStreak => _perfectStreak;
+  int get bestPerfectStreak => _bestPerfectStreak;
+  int get dailyStreak => _dailyStreak;
+  bool get isDailyDoneToday => _dailyDoneDate == _dateKey(DateTime.now());
+  int get pendingBrokenStreak => _pendingBrokenStreak;
+  bool hasSeenTwist(String name) => _seenTwists.contains(name);
+
+  static String _dateKey(DateTime d) =>
+      '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+
+  /// Today's daily puzzle level — the same for every player on a given date.
+  /// Drawn from normal (non-boss, non-god) levels 15–300 so it suits most
+  /// players regardless of progress.
+  static int dailyLevelFor(DateTime date) {
+    final pool = <int>[
+      for (int l = 15; l <= 300; l++)
+        if (AppConstants.levelTypeFor(l) == LevelType.normal) l
+    ];
+    final day = DateTime.utc(date.year, date.month, date.day)
+        .difference(DateTime.utc(2024, 1, 1))
+        .inDays;
+    // Multiplicative hash so consecutive days aren't consecutive levels.
+    final idx = ((day * 2654435761) & 0x7fffffff) % pool.length;
+    return pool[idx];
+  }
+
+  /// A random already-unlocked level for Zen mode.
+  int zenLevel() {
+    final maxLevel = _highestUnlockedLevel.clamp(4, 2000);
+    final rnd = DateTime.now().microsecondsSinceEpoch;
+    return 4 + (rnd % (maxLevel - 3));
+  }
 
   bool isLevelUnlocked(int level) {
     if (_isDemoMode) return true;
     return level <= _highestUnlockedLevel;
-  }
-
-  void toggleDemoMode() {
-    _isDemoMode = !_isDemoMode;
-    notifyListeners();
   }
 
   bool isLevelCompleted(int level) => _levelResults.containsKey(level);
@@ -92,8 +144,14 @@ class ProgressRepository extends ChangeNotifier {
       _soundEnabled = _prefs!.getBool('soundEnabled') ?? true;
       _musicEnabled = _prefs!.getBool('musicEnabled') ?? true;
       _vibrationEnabled = _prefs!.getBool('vibrationEnabled') ?? true;
+      _effectsEnabled = _prefs!.getBool('effectsEnabled') ?? true;
       _hasSeen40x40Warning = _prefs!.getBool('hasSeen40x40Warning') ?? false;
       _hasSeenZoomHint = _prefs!.getBool('hasSeenZoomHint') ?? false;
+      _perfectStreak = _prefs!.getInt('perfectStreak') ?? 0;
+      _bestPerfectStreak = _prefs!.getInt('bestPerfectStreak') ?? 0;
+      _dailyDoneDate = _prefs!.getString('dailyDoneDate');
+      _dailyStreak = _prefs!.getInt('dailyStreak') ?? 0;
+      _seenTwists.addAll(_prefs!.getStringList('seenTwists') ?? const []);
 
       final themeStr = _prefs!.getString('themeMode') ?? 'system';
       _themeMode = ThemeMode.values.firstWhere(
@@ -120,6 +178,43 @@ class ProgressRepository extends ChangeNotifier {
                 LevelResult.fromJson(entry.value as Map<String, dynamic>);
           }
         }
+      }
+
+      // ── Level 500+ One-Time Reset Migration ────────────────────────────────
+      // If user had unlocked level 500+ (or reached 501+ during testing),
+      // reset completed levels above 500 once so they play the fresh Level 501 tutorial!
+      // This is guarded by 'migratedToLevel501_v3' so it only ever executes once!
+      final bool hasMigrated501 = _prefs!.getBool('migratedToLevel501_v3') ?? false;
+      if (!hasMigrated501) {
+        if (_highestUnlockedLevel > 501) {
+          _highestUnlockedLevel = 501;
+          _prefs!.setInt('highestUnlockedLevel', 501);
+        } else if (_highestUnlockedLevel == 500 && _levelResults.containsKey(500)) {
+          _highestUnlockedLevel = 501;
+          _prefs!.setInt('highestUnlockedLevel', 501);
+        }
+
+        if (_currentLevel > 501) {
+          _currentLevel = 501;
+          _prefs!.setInt('currentLevel', 501);
+        } else if (_currentLevel == 500 && _levelResults.containsKey(500)) {
+          _currentLevel = 501;
+          _prefs!.setInt('currentLevel', 501);
+        }
+
+        // Clear any cached completion results for 501+ so they experience the new mechanics
+        if (_levelResults.keys.any((lvl) => lvl >= 501)) {
+          _levelResults.removeWhere((level, _) => level >= 501);
+          final filteredResults = <String, dynamic>{};
+          for (final entry in _levelResults.entries) {
+            if (entry.key < 501) {
+              filteredResults[entry.key.toString()] = entry.value.toJson();
+            }
+          }
+          _prefs!.setString('levelResults', jsonEncode(filteredResults));
+        }
+
+        _prefs!.setBool('migratedToLevel501_v3', true);
       }
 
       // Check streak
@@ -187,10 +282,39 @@ class ProgressRepository extends ChangeNotifier {
     );
     final diff = today.difference(lastPlayed).inDays;
     if (diff > 1) {
-      // Streak broken
+      // Streak broken — remember it so the menu can offer to save it.
+      if (_streakDays >= 2) _pendingBrokenStreak = _streakDays;
       _streakDays = 0;
       _save();
     }
+
+    // Daily puzzle streak breaks if yesterday's daily was missed.
+    if (_dailyDoneDate != null) {
+      final last = DateTime.tryParse(_dailyDoneDate!);
+      if (last != null && today.difference(last).inDays > 1) {
+        _dailyStreak = 0;
+        _prefs?.setInt('dailyStreak', 0);
+      }
+    }
+  }
+
+  /// Restores a streak that broke since the last session (after a rewarded
+  /// ad). Today then counts as the next consecutive day.
+  Future<void> restoreBrokenStreak() async {
+    if (_pendingBrokenStreak <= 0) return;
+    _streakDays = _pendingBrokenStreak;
+    _pendingBrokenStreak = 0;
+    final now = DateTime.now();
+    _lastPlayedDate = DateTime(now.year, now.month, now.day)
+        .subtract(const Duration(days: 1));
+    await _save();
+    notifyListeners();
+  }
+
+  void dismissBrokenStreak() {
+    if (_pendingBrokenStreak == 0) return;
+    _pendingBrokenStreak = 0;
+    notifyListeners();
   }
 
   Future<void> recordDailyPlay() async {
@@ -219,28 +343,80 @@ class ProgressRepository extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> protectStreak() async {
-    // Called after watching a rewarded ad on streak break
-    _lastPlayedDate = DateTime.now();
-    await _save();
-    notifyListeners();
-  }
-
   // ── Level Progress ────────────────────────────────────────────────────────────
 
-  Future<void> recordLevelComplete(LevelResult result) async {
+  /// Records a finished campaign level and returns the coins awarded.
+  ///
+  /// Replaying an already-cleared level gives [AppConstants.replayCoins] and
+  /// never moves the Play button backwards.
+  Future<int> recordLevelComplete(LevelResult result) async {
     final existing = _levelResults[result.levelNumber];
+    final isReplay = existing != null;
     if (existing == null || result.stars > existing.stars) {
       _levelResults[result.levelNumber] = result;
     }
-    _totalScore += result.score;
-    _coins += result.score;
-    _currentLevel = result.levelNumber + 1;
+    final coins = isReplay ? AppConstants.replayCoins : result.score;
+    _totalScore += coins;
+    _coins += coins;
+
+    final next = (result.levelNumber + 1).clamp(1, 2000);
+    if (next > _currentLevel) _currentLevel = next;
     if (_currentLevel > _highestUnlockedLevel) {
       _highestUnlockedLevel = _currentLevel;
     }
+
+    _updatePerfectStreak(result.livesLost == 0);
     await _save();
     notifyListeners();
+    return coins;
+  }
+
+  void _updatePerfectStreak(bool perfect) {
+    _perfectStreak = perfect ? _perfectStreak + 1 : 0;
+    if (_perfectStreak > _bestPerfectStreak) {
+      _bestPerfectStreak = _perfectStreak;
+    }
+    _prefs?.setInt('perfectStreak', _perfectStreak);
+    _prefs?.setInt('bestPerfectStreak', _bestPerfectStreak);
+  }
+
+  /// Called when the player runs out of hearts.
+  void breakPerfectStreak() {
+    if (_perfectStreak == 0) return;
+    _updatePerfectStreak(false);
+    notifyListeners();
+  }
+
+  /// Marks today's daily puzzle done. Returns coins awarded (0 if it was
+  /// already done today).
+  Future<int> recordDailyComplete() async {
+    final now = DateTime.now();
+    final today = _dateKey(now);
+    if (_dailyDoneDate == today) return 0;
+    final yesterday = _dateKey(now.subtract(const Duration(days: 1)));
+    _dailyStreak = _dailyDoneDate == yesterday ? _dailyStreak + 1 : 1;
+    _dailyDoneDate = today;
+    final bonus = AppConstants.dailyPuzzleCoins + 20 * (_dailyStreak - 1).clamp(0, 10);
+    _coins += bonus;
+    await _prefs?.setString('dailyDoneDate', today);
+    await _prefs?.setInt('dailyStreak', _dailyStreak);
+    await _save();
+    notifyListeners();
+    return bonus;
+  }
+
+  /// Spends coins if the balance allows. Returns false otherwise.
+  Future<bool> spendCoins(int amount) async {
+    if (_coins < amount) return false;
+    _coins -= amount;
+    await _save();
+    notifyListeners();
+    return true;
+  }
+
+  Future<void> markTwistSeen(String name) async {
+    if (!_seenTwists.add(name)) return;
+    await _prefs?.setStringList('seenTwists', _seenTwists.toList());
   }
 
   Future<void> setCurrentLevel(int level) async {
@@ -268,6 +444,12 @@ class ProgressRepository extends ChangeNotifier {
     _musicEnabled = value;
     AudioManager.instance.setMusicEnabled(value);
     await _prefs?.setBool('musicEnabled', value);
+    notifyListeners();
+  }
+
+  Future<void> setEffectsEnabled(bool value) async {
+    _effectsEnabled = value;
+    await _prefs?.setBool('effectsEnabled', value);
     notifyListeners();
   }
 

@@ -10,7 +10,7 @@ import '../../data/repositories/progress_repository.dart';
 import '../../data/repositories/level_repository.dart';
 import '../../data/models/level.dart';
 import '../../widgets/maze_background.dart';
-import '../../widgets/unified_banner_ad.dart';
+import '../../ads/ad_manager.dart';
 import '../../core/audio_manager.dart';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
@@ -37,11 +37,211 @@ class _MainMenuScreenState extends State<MainMenuScreen> {
     // Record daily play + pre-warm current level in background after first frame
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      context.read<ProgressRepository>().recordDailyPlay();
+      _offerStreakSaveThenRecord();
       _preWarmLevels();
       _scrollToCurrentLevel(animate: false);
       _checkPlayStoreUpdate();
     });
+  }
+
+  /// If the login streak broke since last time, offer a rewarded ad to keep
+  /// it before today's visit is recorded (which would start a new streak).
+  Future<void> _offerStreakSaveThenRecord() async {
+    final progress = context.read<ProgressRepository>();
+    final ads = context.read<AdManager>();
+    final broken = progress.pendingBrokenStreak;
+    if (broken >= 2 && ads.adsEnabled) {
+      final watch = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          backgroundColor: AppColors.background,
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+          title: Row(children: [
+            Icon(LucideIcons.flame, color: AppColors.streakFire),
+            const SizedBox(width: 8),
+            Text('Save your streak?',
+                style: GoogleFonts.nunito(
+                    fontWeight: FontWeight.w900, color: AppColors.textPrimary)),
+          ]),
+          content: Text(
+            'You missed a day and your $broken-day streak ended. Watch a short video to keep it going.',
+            style: GoogleFonts.nunito(color: AppColors.textSecondary),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: Text('Let it go',
+                  style: GoogleFonts.nunito(color: AppColors.textSecondary)),
+            ),
+            FilledButton.icon(
+              onPressed: () => Navigator.pop(ctx, true),
+              icon: const Icon(LucideIcons.clapperboard, size: 18),
+              label: Text('Watch & Save',
+                  style: GoogleFonts.nunito(fontWeight: FontWeight.w800)),
+            ),
+          ],
+        ),
+      );
+      if (!mounted) return;
+      if (watch == true &&
+          await ads.showRewardedWithLoader(context) == RewardResult.rewarded) {
+        await progress.restoreBrokenStreak();
+      } else {
+        progress.dismissBrokenStreak();
+      }
+    } else {
+      progress.dismissBrokenStreak();
+    }
+    if (mounted) await context.read<ProgressRepository>().recordDailyPlay();
+  }
+
+  Future<void> _openGame(int level, {String mode = 'campaign'}) async {
+    if (_isNavigating) return;
+    AudioManager.instance.playClick();
+    setState(() => _isNavigating = true);
+    await Navigator.pushNamed(context, '/game',
+        arguments: {'level': level, 'mode': mode});
+    if (mounted) setState(() => _isNavigating = false);
+  }
+
+  Widget _buildModeButtons(ProgressRepository progress) {
+    final dailyDone = progress.isDailyDoneToday;
+    final zenUnlocked = progress.highestUnlockedLevel > 4;
+    Widget tile({
+      required IconData icon,
+      required String title,
+      required String subtitle,
+      required Color color,
+      required bool enabled,
+      required VoidCallback onTap,
+    }) =>
+        Expanded(
+          child: Opacity(
+            opacity: enabled ? 1 : 0.5,
+            child: GestureDetector(
+              onTap: enabled ? onTap : null,
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(vertical: 12, horizontal: 12),
+                decoration: BoxDecoration(
+                  color: AppColors.surface,
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(
+                      color: color.withValues(alpha: 0.35), width: 1.5),
+                ),
+                child: Row(
+                  children: [
+                    Icon(icon, color: color, size: 24),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(title,
+                              style: GoogleFonts.nunito(
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w900,
+                                  color: AppColors.textPrimary)),
+                          Text(subtitle,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: GoogleFonts.nunito(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                  color: AppColors.textSecondary)),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 32),
+      child: Row(
+        children: [
+          tile(
+            icon: dailyDone ? LucideIcons.calendarCheck : LucideIcons.calendar,
+            title: 'Daily',
+            subtitle: dailyDone
+                ? 'Done${progress.dailyStreak >= 2 ? ' · 🔥${progress.dailyStreak}' : ''}'
+                : '+${AppConstants.dailyPuzzleCoins} coins',
+            color: AppColors.accentOrange,
+            enabled: !dailyDone,
+            onTap: () => _openGame(
+                ProgressRepository.dailyLevelFor(DateTime.now()),
+                mode: 'daily'),
+          ),
+          const SizedBox(width: 12),
+          tile(
+            icon: LucideIcons.leaf,
+            title: 'Zen',
+            subtitle: zenUnlocked ? 'Relaxed play' : 'Unlocks at level 5',
+            color: AppColors.accentGreen,
+            enabled: zenUnlocked,
+            onTap: () => _openGame(progress.zenLevel(), mode: 'zen'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildProgressCard(ProgressRepository progress) {
+    final total = LevelRepository.totalLevels;
+    final done = progress.completedLevels;
+    Widget stat(IconData icon, Color color, String value, String label) =>
+        Expanded(
+          child: Column(children: [
+            Row(mainAxisSize: MainAxisSize.min, children: [
+              Icon(icon, color: color, size: 18),
+              const SizedBox(width: 5),
+              Text(value,
+                  style: GoogleFonts.nunito(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w900,
+                      color: AppColors.textPrimary)),
+            ]),
+            Text(label,
+                style: GoogleFonts.nunito(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    color: AppColors.textSecondary)),
+          ]),
+        );
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 32),
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(12, 12, 12, 14),
+        decoration: BoxDecoration(
+          color: AppColors.surface.withValues(alpha: 0.6),
+          borderRadius: BorderRadius.circular(18),
+        ),
+        child: Column(children: [
+          Row(children: [
+            stat(LucideIcons.flame, AppColors.streakFire,
+                '${progress.streakDays}', 'Day streak'),
+            stat(Icons.star_rounded, AppColors.starYellow,
+                '${progress.totalStars}', 'Stars'),
+            stat(LucideIcons.trophy, AppColors.accentGreen, '$done',
+                'Levels done'),
+          ]),
+          const SizedBox(height: 10),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(6),
+            child: LinearProgressIndicator(
+              value: (done / total).clamp(0.0, 1.0),
+              minHeight: 6,
+              backgroundColor: AppColors.surfaceLight.withValues(alpha: 0.5),
+              color: AppColors.accentGold,
+            ),
+          ),
+        ]),
+      ),
+    );
   }
 
   void _onScroll() {
@@ -127,6 +327,7 @@ class _MainMenuScreenState extends State<MainMenuScreen> {
     final type = AppConstants.levelTypeFor(levelNum);
     if (type == LevelType.god) return 'Super Hard';
     if (type == LevelType.boss) return 'Hard';
+    if (levelNum >= 1001) return 'Twisted';
     final difficulty = Difficulty.forLevel(levelNum);
     return difficulty.label;
   }
@@ -149,188 +350,150 @@ class _MainMenuScreenState extends State<MainMenuScreen> {
             SafeArea(
               child: Column(
                 children: [
-              // ── Top Bar ───────────────────────────────────────────────────
-              Padding(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    // Coins counter (replaced water drops with coins icon)
-                    Row(
+                  // ── Top Bar ───────────────────────────────────────────────────
+                  Padding(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 20, vertical: 12),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        const Icon(
-                          LucideIcons.coins,
-                          color: Color(0xFFF1C40F), // Premium gold coin color
-                          size: 22,
-                        ),
-                        const SizedBox(width: 6),
-                        Text(
-                          '${progress.coins}',
-                          style: GoogleFonts.nunito(
-                            fontSize: 18,
-                            fontWeight: FontWeight.w900,
-                            color: AppColors.textPrimary,
+                        // Coins counter (replaced water drops with coins icon)
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 12, vertical: 7),
+                          decoration: BoxDecoration(
+                            color: AppColors.surface,
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(
+                                color:
+                                    AppColors.coinGold.withValues(alpha: 0.45),
+                                width: 1.5),
                           ),
+                          child: Row(
+                            children: [
+                              Icon(
+                                LucideIcons.coins,
+                                color: AppColors.coinGold,
+                                size: 20,
+                              ),
+                              const SizedBox(width: 6),
+                              Text(
+                                '${progress.coins}',
+                                style: GoogleFonts.nunito(
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.w900,
+                                  color: AppColors.textPrimary,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+
+                        Row(
+                          children: [
+                            // Level Select grid icon
+                            GestureDetector(
+                              onTap: () {
+                                AudioManager.instance.playClick();
+                                Navigator.pushNamed(context, '/levels');
+                              },
+                              child: Container(
+                                padding: const EdgeInsets.all(8),
+                                decoration: BoxDecoration(
+                                  color: AppColors.surfaceLight,
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                child: Icon(
+                                  LucideIcons.layoutGrid,
+                                  color: AppColors.textPrimary,
+                                  size: 22,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+
+                            // Settings icon
+                            GestureDetector(
+                              onTap: () {
+                                AudioManager.instance.playClick();
+                                Navigator.pushNamed(context, '/settings');
+                              },
+                              child: Container(
+                                padding: const EdgeInsets.all(8),
+                                decoration: BoxDecoration(
+                                  color: AppColors.surfaceLight,
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                child: Icon(
+                                  Icons.settings_outlined,
+                                  color: AppColors.textPrimary,
+                                  size: 22,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       ],
                     ),
+                  ),
 
-                    Row(
-                      children: [
-                        // Level Select grid icon
-                        GestureDetector(
-                          onTap: () {
-                            AudioManager.instance.playClick();
-                            Navigator.pushNamed(context, '/levels');
-                          },
-                          child: Container(
-                            padding: const EdgeInsets.all(8),
-                            decoration: BoxDecoration(
-                              color: AppColors.surfaceLight,
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                            child: Icon(
-                              LucideIcons.layoutGrid,
-                              color: AppColors.textPrimary,
-                              size: 22,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 10),
+                  const Spacer(flex: 2),
 
-                        // Settings icon
-                        GestureDetector(
-                          onTap: () {
-                            AudioManager.instance.playClick();
-                            Navigator.pushNamed(context, '/settings');
-                          },
-                          child: Container(
-                            padding: const EdgeInsets.all(8),
-                            decoration: BoxDecoration(
-                              color: AppColors.surfaceLight,
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                            child: Icon(
-                              Icons.settings_outlined,
-                              color: AppColors.textPrimary,
-                              size: 22,
-                            ),
-                          ),
+                  // ── Center Title "ARROW ESCAPE" ──
+                  Text(
+                    AppConstants.appName,
+                    style: GoogleFonts.nunito(
+                      fontSize: 40,
+                      fontWeight: FontWeight.w900,
+                      color: AppColors.textPrimary,
+                      letterSpacing: 2,
+                      shadows: [
+                        Shadow(
+                          color: AppColors.accentGold.withValues(alpha: 0.15),
+                          offset: const Offset(0, 2),
+                          blurRadius: 4,
                         ),
                       ],
                     ),
-                  ],
-                ),
+                  ).animate().scale(
+                      begin: const Offset(0.9, 0.9),
+                      end: const Offset(1.0, 1.0),
+                      duration: 500.ms,
+                      curve: Curves.elasticOut),
+
+                  const Spacer(flex: 2),
+
+                  // ── Level Slider / Timeline ───────────────────────────────────
+                  _buildLevelTimeline(progress),
+
+                  const SizedBox(height: 36),
+
+                  // ── Big Play Button ───────────────────────────────────────────
+                  _buildBigPlayButton(context, progress),
+
+                  const SizedBox(height: 16),
+
+                  // ── Daily Puzzle + Zen ─────────────────────────────────────────
+                  _buildModeButtons(progress),
+
+                  const SizedBox(height: 12),
+
+                  // ── Progress summary ───────────────────────────────────────────
+                  _buildProgressCard(progress),
+
+                  const Spacer(flex: 3),
+                ],
               ),
-
-              const Spacer(flex: 2),
-
-              // ── Center Title "ARROW ESCAPE" (Long-press to toggle Demo Mode) ──
-              GestureDetector(
-                onLongPress: () {
-                  HapticFeedback.heavyImpact();
-                  progress.toggleDemoMode();
-                  ScaffoldMessenger.of(context).clearSnackBars();
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text(
-                        progress.isDemoMode
-                            ? '🚀 DEMO MODE ACTIVATED: Unlimited Lives, Unlimited Time & All Levels Unlocked!'
-                            : 'DEMO MODE DEACTIVATED',
-                        style: GoogleFonts.nunito(
-                          fontWeight: FontWeight.bold,
-                          color: Colors.white,
-                        ),
-                      ),
-                      backgroundColor: progress.isDemoMode
-                          ? const Color(0xFFE67E22)
-                          : Colors.grey[800],
-                      duration: const Duration(seconds: 3),
-                    ),
-                  );
-                },
-                child: Column(
-                  children: [
-                    Text(
-                      AppConstants.appName,
-                      style: GoogleFonts.nunito(
-                        fontSize: 40,
-                        fontWeight: FontWeight.w900,
-                        color: AppColors.textPrimary,
-                        letterSpacing: 2,
-                        shadows: [
-                          Shadow(
-                            color: AppColors.accentGold.withValues(alpha: 0.15),
-                            offset: const Offset(0, 2),
-                            blurRadius: 4,
-                          ),
-                        ],
-                      ),
-                    ),
-                    if (progress.isDemoMode)
-                      Container(
-                        margin: const EdgeInsets.only(top: 4),
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 10, vertical: 2),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFE67E22),
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        child: Text(
-                          'DEMO MODE ACTIVE',
-                          style: GoogleFonts.nunito(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w900,
-                            color: Colors.white,
-                            letterSpacing: 1.2,
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
-              ).animate().scale(
-                  begin: const Offset(0.9, 0.9),
-                  end: const Offset(1.0, 1.0),
-                  duration: 500.ms,
-                  curve: Curves.elasticOut),
-
-
-              const Spacer(flex: 2),
-
-              // ── Level Slider / Timeline ───────────────────────────────────
-              _buildLevelTimeline(progress),
-
-              const SizedBox(height: 36),
-
-              // ── Big Play Button ───────────────────────────────────────────
-              _buildBigPlayButton(context, progress),
-
-              const Spacer(flex: 3),
-
-              // ── Banner Ad ──────────────────────────────────────────────────
-              Container(
-                alignment: Alignment.center,
-                width: double.infinity,
-                height: 50,
-                margin: const EdgeInsets.only(bottom: 8),
-                child: const UnifiedBannerAd(
-                  admobUnitId: AppConstants.admobBannerUnitId,
-                  unityPlacementId: AppConstants.unityBannerAdId,
-                ),
-              ),
-            ],
-          ),
+            ),
+          ],
         ),
-      ],
-    ),
-  ),
-);
+      ),
+    );
   }
 
   Widget _buildLevelTimeline(ProgressRepository progress) {
     final currentLevel = progress.currentLevel;
-    const totalLevels = 500;
+    final totalLevels = LevelRepository.totalLevels;
     const itemWidth = 60.0;
 
     return SizedBox(
@@ -375,8 +538,12 @@ class _MainMenuScreenState extends State<MainMenuScreen> {
             final isDark = AppColors.isDark;
 
             if (!isUnlocked) {
-              bubbleColor = isDark ? const Color(0xFF2A3027) : const Color(0xFFD3CFC9); // Dark green-gray vs Grey
-              textColor = isDark ? const Color(0xFF5E6B56) : const Color(0xFF8B7365).withValues(alpha: 0.5);
+              bubbleColor = isDark
+                  ? const Color(0xFF262B50)
+                  : const Color(0xFFD3CFC9); // Dark green-gray vs Grey
+              textColor = isDark
+                  ? const Color(0xFF6B74A8)
+                  : const Color(0xFF8B7365).withValues(alpha: 0.5);
             } else if (type == LevelType.god) {
               bubbleColor = const Color(0xFFB33939); // Red for God levels
               textColor = Colors.white;
@@ -384,12 +551,16 @@ class _MainMenuScreenState extends State<MainMenuScreen> {
               bubbleColor = const Color(0xFF8E44AD); // Purple for Boss levels
               textColor = Colors.white;
             } else {
-              bubbleColor = isCurrent 
-                  ? (isDark ? const Color(0xFFD48A55) : const Color(0xFFC08255)) 
-                  : (isDark ? const Color(0xFF3D473A) : const Color(0xFFE6DCC8));
-              textColor = isCurrent 
-                  ? Colors.white 
-                  : (isDark ? const Color(0xFFECF0EB) : const Color(0xFF8B7365));
+              bubbleColor = isCurrent
+                  ? (isDark ? const Color(0xFF7C8CFF) : const Color(0xFFC08255))
+                  : (isDark
+                      ? const Color(0xFF353C6B)
+                      : const Color(0xFFE6DCC8));
+              textColor = isCurrent
+                  ? Colors.white
+                  : (isDark
+                      ? const Color(0xFFF1F3FF)
+                      : const Color(0xFF8B7365));
             }
 
             return Container(
@@ -406,7 +577,9 @@ class _MainMenuScreenState extends State<MainMenuScreen> {
                           height: 4,
                           color: lvl == 1
                               ? Colors.transparent
-                              : (isDark ? const Color(0xFF2A3027) : const Color(0xFFE5DEC9)),
+                              : (isDark
+                                  ? const Color(0xFF262B50)
+                                  : const Color(0xFFE5DEC9)),
                         ),
                       ),
                       SizedBox(width: size),
@@ -415,7 +588,9 @@ class _MainMenuScreenState extends State<MainMenuScreen> {
                           height: 4,
                           color: lvl == totalLevels
                               ? Colors.transparent
-                              : (isDark ? const Color(0xFF2A3027) : const Color(0xFFE5DEC9)),
+                              : (isDark
+                                  ? const Color(0xFF262B50)
+                                  : const Color(0xFFE5DEC9)),
                         ),
                       ),
                     ],
@@ -487,7 +662,9 @@ class _MainMenuScreenState extends State<MainMenuScreen> {
                                 fontSize: isCurrent
                                     ? (lvl >= 100 ? 14 : 18)
                                     : (lvl >= 100 ? 11 : 14),
-                                fontWeight: isCurrent ? FontWeight.w900 : FontWeight.w700,
+                                fontWeight: isCurrent
+                                    ? FontWeight.w900
+                                    : FontWeight.w700,
                                 color: textColor,
                               ),
                             ),
@@ -534,31 +711,24 @@ class _MainMenuScreenState extends State<MainMenuScreen> {
           break;
         case Difficulty.master:
         case Difficulty.legend:
+        case Difficulty.mythic:
           baseColor = AppColors.master;
           break;
       }
     }
 
-    final Color darkerColor = Color.lerp(baseColor, Colors.black, 0.25) ?? baseColor;
-    final Color color1 = _isNavigating ? Color.lerp(baseColor, Colors.black, 0.45)! : baseColor;
-    final Color color2 = _isNavigating ? Color.lerp(darkerColor, Colors.black, 0.45)! : darkerColor;
+    final Color darkerColor =
+        Color.lerp(baseColor, Colors.black, 0.25) ?? baseColor;
+    final Color color1 =
+        _isNavigating ? Color.lerp(baseColor, Colors.black, 0.45)! : baseColor;
+    final Color color2 = _isNavigating
+        ? Color.lerp(darkerColor, Colors.black, 0.45)!
+        : darkerColor;
 
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 32),
       child: GestureDetector(
-        onTap: _isNavigating
-            ? null
-            : () async {
-                AudioManager.instance.playClick();
-                if (!mounted) return;
-                setState(() => _isNavigating = true);
-                await Navigator.pushNamed(
-                  context,
-                  '/game',
-                  arguments: {'level': progress.currentLevel},
-                );
-                if (mounted) setState(() => _isNavigating = false);
-              },
+        onTap: _isNavigating ? null : () => _openGame(progress.currentLevel),
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 500),
           curve: Curves.fastOutSlowIn,
@@ -624,13 +794,12 @@ class _MainMenuScreenState extends State<MainMenuScreen> {
             ],
           ),
         ),
-      ).animate(onPlay: (controller) => controller.repeat(reverse: true))
-       .scale(
-         begin: const Offset(1.0, 1.0),
-         end: const Offset(1.02, 1.02),
-         duration: 1.2.seconds,
-         curve: Curves.easeInOut,
-       ),
+      ).animate(onPlay: (controller) => controller.repeat(reverse: true)).scale(
+            begin: const Offset(1.0, 1.0),
+            end: const Offset(1.02, 1.02),
+            duration: 1.2.seconds,
+            curve: Curves.easeInOut,
+          ),
     );
   }
 }

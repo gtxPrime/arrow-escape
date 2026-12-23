@@ -111,7 +111,10 @@ enum Difficulty {
   hard,
   expert,
   master,
-  legend;
+  legend,
+
+  /// V3/V4: levels 1001+ (shells and twists)
+  mythic;
 
   String get label {
     switch (this) {
@@ -122,17 +125,19 @@ enum Difficulty {
       case Difficulty.expert:   return 'Expert';
       case Difficulty.master:   return 'Master';
       case Difficulty.legend:   return 'Legend';
+      case Difficulty.mythic:   return 'Mythic';
     }
   }
 
   static Difficulty forLevel(int levelNumber) {
-    if (levelNumber <= 10) return Difficulty.tutorial;
-    if (levelNumber <= 30) return Difficulty.easy;
-    if (levelNumber <= 70) return Difficulty.medium;
-    if (levelNumber <= 150) return Difficulty.hard;
-    if (levelNumber <= 300) return Difficulty.expert;
-    if (levelNumber <= 500) return Difficulty.master;
-    return Difficulty.legend;
+    if (levelNumber <= 10)   return Difficulty.tutorial;
+    if (levelNumber <= 30)   return Difficulty.easy;
+    if (levelNumber <= 70)   return Difficulty.medium;
+    if (levelNumber <= 150)  return Difficulty.hard;
+    if (levelNumber <= 300)  return Difficulty.expert;
+    if (levelNumber <= 500)  return Difficulty.master;
+    if (levelNumber <= 1000) return Difficulty.legend;
+    return Difficulty.mythic;  // 1001+: Shell-heavy, with twists
   }
 }
 

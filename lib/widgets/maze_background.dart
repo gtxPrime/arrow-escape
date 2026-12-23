@@ -69,7 +69,7 @@ class MazeBackgroundPainter extends CustomPainter {
     // A clean density of 15 non-overlapping paths
     final int numArrows = 15;
     final colors = [
-      AppColors.accentGold,
+      AppColors.primaryLight,
       AppColors.accentOrange,
       AppColors.accentGreen,
       AppColors.textSecondary,

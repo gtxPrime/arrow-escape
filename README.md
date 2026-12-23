@@ -1,281 +1,410 @@
 <div align="center">
 
-<img src="assets/images/logo.png" alt="Arrow Escape Logo" width="120" height="120" />
+<img src="assets/images/logo.png" alt="Arrow Escape logo" width="120" height="120" />
 
 # Arrow Escape
 
-**A casual grid puzzle game — slide arrows out of the grid. Built with Flutter & Flame.**
+**Tap an arrow, send it off the board, find the right order. A 2,000-level puzzle game built with Flutter and Flame.**
 
-  <p>
-    <a href="https://github.com/gtxPrime/arrow-escape/stargazers">
-      <img src="https://img.shields.io/github/stars/gtxPrime/arrow-escape?style=for-the-badge&color=yellow" alt="Stars" />
-    </a>
-    <a href="https://github.com/gtxPrime/arrow-escape/network/members">
-      <img src="https://img.shields.io/github/forks/gtxPrime/arrow-escape?style=for-the-badge&color=orange" alt="Forks" />
-    </a>
-    <a href="https://github.com/gtxPrime/arrow-escape/issues">
-      <img src="https://img.shields.io/github/issues/gtxPrime/arrow-escape?style=for-the-badge&color=blue" alt="Issues" />
-    </a>
-    <a href="https://github.com/gtxPrime/arrow-escape/blob/main/LICENSE">
-      <img src="https://img.shields.io/badge/License-MIT-brightgreen?style=for-the-badge" alt="License" />
-    </a>
-    <a href="#">
-      <img src="https://img.shields.io/badge/Platform-Flutter_|_Android_|_iOS_|_Web-3DDC84?logo=flutter&logoColor=white&style=for-the-badge" alt="Platform" />
-    </a>
-    <a href="https://github.com/gtxPrime/arrow-escape/releases/latest">
-      <img src="https://img.shields.io/github/downloads/gtxPrime/arrow-escape/total?label=Downloads&logo=github&style=for-the-badge&color=brightgreen" alt="Downloads" />
-    </a>
-  </p>
+<p>
+  <a href="https://github.com/gtxPrime/arrow-escape/stargazers"><img src="https://img.shields.io/github/stars/gtxPrime/arrow-escape?style=for-the-badge&color=yellow" alt="Stars" /></a>
+  <a href="https://github.com/gtxPrime/arrow-escape/network/members"><img src="https://img.shields.io/github/forks/gtxPrime/arrow-escape?style=for-the-badge&color=orange" alt="Forks" /></a>
+  <a href="https://github.com/gtxPrime/arrow-escape/issues"><img src="https://img.shields.io/github/issues/gtxPrime/arrow-escape?style=for-the-badge&color=blue" alt="Issues" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT_%2B_Attribution-brightgreen?style=for-the-badge" alt="License: MIT with attribution" /></a>
+  <img src="https://img.shields.io/badge/Platform-Android-3DDC84?logo=android&logoColor=white&style=for-the-badge" alt="Platform: Android" />
+</p>
 
-  <a href="https://github.com/gtxPrime/arrow-escape/releases/latest">
-    <img src="https://raw.githubusercontent.com/gtxprime/mind-mint/main/docs/assets/github_badge.png" height="80" alt="Get it on GitHub" />
-  </a>
+<a href="https://play.google.com/store/apps/details?id=com.arrowx.escape"><b>Get it on Google Play</b></a> · <a href="https://github.com/gtxPrime/arrow-escape/releases/latest"><b>GitHub releases</b></a>
+
+<img src="store_listing/feature_graphic.png" alt="Arrow Escape banner" width="100%" />
 
 </div>
 
----
+## Contents
+
+- [About](#about)
+- [What's new](#whats-new)
+- [Screenshots](#screenshots)
+- [How to play](#how-to-play)
+- [Arrow types](#arrow-types)
+- [Levels](#levels)
+- [Formulas](#formulas)
+- [How levels are made](#how-levels-are-made)
+- [Build it yourself](#build-it-yourself)
+- [Tests and tools](#tests-and-tools)
+- [License and credit](#license-and-credit)
 
 ## About
 
-Arrow Escape is a grid-based puzzle game where players slide arrows out of the grid. Each level is procedurally generated and deterministic — the same level number always produces the same puzzle on every device. The game ships with **500 pre-generated, 100% verified solvable levels** across 7 difficulty bands, powered by **LevelGeneratorV2** with tutorial, Boss, and God level variants.
+Every arrow has a way out, but only if nothing is in front of it. Clear one path, open the next, and empty the board before you run out of hearts.
 
----
+- **2,000 levels**, all shipped inside the app and all solvable
+- **Five twist arrows** from level 1001: Ice, Twisting, Countdown, Clockwork and Ghost
+- **Boss and God levels** with filled shapes and, later on, a timer
+- **Combos** with rising notes, sparks and bonus coins
+- **Daily Puzzle**, the same for everyone on a given date, and **Zen mode** with no hearts to lose
+- **Hints and undo**, paid with coins or a rewarded ad
+- **Light and dark themes**, pinch to zoom, and switches for music, sound, vibration and visual effects
 
-## Features
+## What's new
 
-| Feature | Description |
+### 1.3.10
+
+- The Nunito font is bundled, so a first launch without internet looks right
+- Combo praise ("Unstoppable!") is readable in the light theme
+
+### Up to 1.3.9
+
+- 500 new levels (1501–2000)
+- Five twist arrows, each introduced on its own level
+- Combo meter, sparks, board shake and a rising musical scale
+- New music that loops without a gap, and new sound effects
+- Refreshed dark theme and menus
+- Level 241 restored to its full 137 arrows, with every arrow reachable
+- Daily Puzzle and Zen mode
+- Undo, and hints that search from your current position, so they never lead into a dead end
+
+## Screenshots
+
+| | |
 |---|---|
-| **Slide Mechanics** | Tap an arrow — if its exit path to the canvas edge is clear, it slides out smoothly |
-| **500 Pregenerated Levels** | Fully verified, zero-deadlock levels precompiled into `assets/levels.bin` |
-| **LevelGeneratorV2** | Reverse-placement generator + DFS graph solver validation |
-| **Direction Deflector Dots** | Directional orphan dots (Up, Down, Left, Right, Neutral) that redirect exiting arrows |
-| **Color-Paired Arrows** | Matched color arrow pairs that must be cleared together |
-| **Clean Vector Arrows** | Border-stroke-free sleek arrow paths styled dynamically per theme |
-| **Dense Silhouette Boss/God Shapes** | Large, thick filled silhouettes (27×27 to 40×40 grids) |
-| **Fixed Overlay Shadow Edges** | Fixed `AppColors.background` gradient shadow overlays pinned at top & bottom edges |
-| **Level Timers** | Timed God levels (Level > 100) and Timed Boss levels (Level > 200) |
-| **Pinch-to-Zoom & Pan** | Smooth `InteractiveViewer` with hit-test margin scaling for edge arrows |
-| **Lives & Star System** | 3 hearts per level; star ratings based on remaining lives |
-| **Dark / Light Palette** | Sage-green earthy palette with full dark/light theme support |
+| ![Tap and escape](store_listing/landscape_1.png) | ![Five new arrows](store_listing/landscape_2.png) |
+| ![Boss battles](store_listing/landscape_5.png) | ![Combos](store_listing/landscape_6.png) |
 
----
+## How to play
 
-## Tech Stack
+1. Find an arrow with a clear path in front of its head.
+2. Tap it. It slides out along its own body and off the board.
+3. Clear every arrow to win.
 
-| Layer | Technology | Version |
+Tapping a blocked arrow costs one of your three hearts. Tapping a locked or frozen arrow is free. If no arrow can move, the game says so and offers undo or restart.
+
+## Arrow types
+
+| Arrow | From level | Rule |
 |---|---|---|
-| Framework | Flutter | SDK >=3.0.0 <4.0.0 |
-| Game Engine | Flame | ^1.18.0 |
-| Audio | Flame Audio | ^2.10.0 |
-| State | Provider | ^6.1.2 |
-| Animations | Flutter Animate | ^4.5.0 |
-| Storage | Shared Preferences | ^2.3.2 |
-| Fonts | Google Fonts (Nunito) | ^6.2.1 |
-| Ads | Google Mobile Ads + Unity Ads | ^5.1.0 / ^0.4.0 |
+| Plain | 1 | Leaves when its path to the edge is clear |
+| Colour pair | 16 (previewed in the tutorial) | Both arrows leave together, so both need a clear path |
+| Shell | 501 | Outline arrows in groups. Locked ones open after enough of the group has left |
+| ❄️ Ice | 1001 | Frozen until an arrow touching it escapes |
+| 🌀 Twisting | 1101 | Turns to its next side every time an arrow escapes |
+| 💣 Countdown | 1201 | Loses 1 per move. At zero you lose a heart and it resets |
+| ⏰ Clockwork | 1301 | Turns on a timer, every 4, 3 or 2 seconds |
+| 👻 Ghost | 1401 | Passes through other arrows, but still obeys direction dots |
 
----
+**Direction dots** on the board bend an arrow's path up, down, left or right. A neutral dot does not. Each dot is used up by the arrow that crosses it.
 
-## Game Mechanics
+## Levels
 
-### Grid & Level Types
-
-The grid canvas size scales with level number and level type:
-
-| Level Range | Grid Size | Mask Shape / Style |
-|---|---|---|
-| Tutorial (1–3) | 10 × 10 | Square grid |
-| Normal (4–19) | 15 × 15 to 24 × 24 | Long rectangle / square grid |
-| Normal (20–500) | 25 × 25 to 35 × 35 | Long rectangle / square grid |
-| Boss & God | 27 × 27 to 40 × 40 | Large, dense filled silhouettes (animal, object, geometric) |
-
-After the 3 tutorial levels, every 7 levels follow a repeating cycle:
+Levels 1–3 are the tutorial. After that, a seven-level cycle repeats:
 
 ```
-Position:  1    2    3   [4]   5    6   [7]
-Type:     Norm Norm Norm BOSS Norm Norm  GOD
+Position:  1       2       3       4      5       6       7
+Type:      Normal  Normal  Normal  BOSS   Normal  Normal  GOD
 ```
 
-- **Normal** — Long rectangular or square canvas layout
-- **Boss** — Dense filled shape silhouette (34 shape pool), timed for **Level > 200**
-- **God** — Complex dense shape silhouette (24 shape pool), timed for **Level > 100**
+$$p = \big((n - 4) \bmod 7\big) + 1$$
 
-### Timer Rules & Duration Formulas
+Level $n$ is a Boss level when $p = 4$ and a God level when $p = 7$.
 
-Timer challenges add excitement on higher levels without being impossibly hard:
+| File | Levels | Size | Contents |
+|---|---|---|---|
+| `assets/levels.bin` | 1–500 | 741 KB | Plain arrows, colour pairs, dots |
+| `assets/levels_v3.bin` | 501–1500 | 2,269 KB | Adds shells |
+| `assets/levels_v4.bin` | 1501–2000 | 1,123 KB | Same format, harder shells |
 
-- **God Levels (> 100)**: Active timer with **25s base buffer + 10–14s per arrow**.
-- **Boss Levels (> 200)**: Active timer with **30s base buffer + 12–16s per arrow**.
+Twists are not stored in these files. They are added when a level loads, and the result is the same on every device.
 
-$$\text{Duration}_{\text{Boss}} = 30 + \text{clamp}\!\left(16 - \frac{(l-100)\times 4}{400}, 12, 16\right) \times N_{\text{arrows}}$$
+## Formulas
 
-$$\text{Duration}_{\text{God}} = 25 + \text{clamp}\!\left(14 - \frac{(l-200)\times 4}{300}, 10, 14\right) \times N_{\text{arrows}}$$
+These are taken from the code. $n$ is the level number, $A$ the number of arrows, and $\text{clamp}(x, a, b)$ keeps $x$ between $a$ and $b$.
 
----
+### Grid size
 
-## Level Generator V2
+| Level type | Side length |
+|---|---|
+| Tutorial (1–3) | $10$ |
+| Normal, $n < 20$ | $\text{clamp}\big(15 + \text{round}((n - 4) \cdot \tfrac{9}{15}),\ 15,\ 24\big)$ |
+| Normal, $n \ge 20$ | $\text{clamp}\big(25 + \text{round}((n - 20) \cdot \tfrac{10}{480}),\ 25,\ 35\big)$ |
+| Boss or God, $c$-th of its type | $\text{clamp}\big(27 + \text{round}((c - 1) \cdot \tfrac{13}{19}),\ 27,\ 40\big)$ |
 
-`LevelGeneratorV2` builds levels backwards from a cleared board to guarantee solvability, then runs double verification before accepting a level into `assets/levels.bin`.
+Four levels (213, 395, 437 and the shell lesson at 501) use their own sizes.
+
+### Timers
+
+God levels are timed after level 100 and Boss levels after level 200. Results are in seconds, rounded. Zen mode has no timer.
+
+$$T_{\text{God}} = \text{clamp}\!\left(45 - \tfrac{20(n-100)}{400},\ 25,\ 45\right) + \text{clamp}\!\left(2.5 - \tfrac{n-100}{400},\ 1.5,\ 2.5\right) \cdot A$$
+
+$$T_{\text{Boss}} = \text{clamp}\!\left(40 - \tfrac{20(n-200)}{300},\ 20,\ 40\right) + \text{clamp}\!\left(2.2 - \tfrac{0.8(n-200)}{300},\ 1.4,\ 2.2\right) \cdot A$$
+
+Continuing after time runs out gives time for the $R$ arrows still on the board:
+
+$$C_{\text{God}} = 20 + \text{clamp}\!\left(2.2 - \tfrac{0.7(n-100)}{400},\ 1.5,\ 2.2\right) \cdot R$$
+
+$$C_{\text{Boss}} = 15 + \text{clamp}\!\left(2.0 - \tfrac{0.6(n-200)}{300},\ 1.4,\ 2.0\right) \cdot R$$
+
+### Stars and coins
+
+| Hearts lost | 0 | 1 | 2 or more |
+|---|---|---|---|
+| Stars | ★★★ | ★★ | ★ |
+
+$$\text{First clear} = 100 + 50 \cdot \text{hearts left}$$
+
+| Source | Coins |
+|---|---|
+| First clear | 150, 200 or 250 |
+| Replaying a cleared level | 20 |
+| Zen level | 25 |
+| Daily Puzzle, on day $d$ of a streak | $200 + 20 \cdot \text{clamp}(d - 1,\ 0,\ 10)$ |
+
+A rewarded ad can double the level coins, but not the combo bonus.
+
+| Spending | Coins |
+|---|---|
+| Undo (up to 30 steps back, hearts are not refunded) | 40 |
+| Hint | 60 |
+| Continue after game over (at most 2 per attempt) | 150 |
+
+### Combo
+
+The combo grows by 1 for each move made within **2.5 s** of the last one. Coins need a quicker **1.6 s**. For the $k$-th quick escape in a row after the first:
+
+$$\text{Bonus} = 5 \cdot \min(k,\ 6)$$
+
+So a chain pays 5, 10, 15, 20, 25, then 30 for every further escape. Each combo step plays the next of 12 rising notes.
+
+| Combo | 3 | 5 | 8 | 12 | 16 |
+|---|---|---|---|---|---|
+| Praise | Nice! | Great! | Amazing! | Unstoppable! | Legendary! |
+
+### Daily Puzzle
+
+The pool $P$ holds every Normal level from 15 to 300, and $D$ is the number of days since 1 January 2024:
+
+$$\text{index} = \big((D \cdot 2654435761)\ \&\ \text{0x7fffffff}\big) \bmod |P|$$
+
+### Twists
+
+How far the difficulty has ramped up:
+
+$$r = \text{clamp}\!\left(\frac{n - 1001}{999},\ 0,\ 1\right)$$
+
+Each level holds at least $m$ of every twist met so far, where $m$ is 1 on Normal, 2 on Boss and 3 on God levels. The level that introduces a twist uses only that twist, with $m + 2$ of them. On other levels, extras are added up to:
+
+$$\text{Target} = \text{clamp}\big(\text{round}(A \cdot (0.03 + 0.05m + 0.12r)),\ 3,\ 3 + 5m + \text{round}(9r)\big)$$
+
+A very crowded board may end up with fewer if no safe place is left.
+
+| Setting | Value |
+|---|---|
+| Countdown start, for an arrow leaving at step $s$ of the solution (counted from 0) | $s + 2 + \text{round}(5(1 - r)) + \text{random}\{0, 1, 2\}$ |
+| Chance to keep each side beyond two on a turning arrow | $0.25 + 0.75r$ |
+| Clockwork turn time | 4 s below level 1500, 3 s below 1800, then 2 s |
+| Random seed | $7919n + 17$ |
+
+### Shell locks
+
+In a group of $N$ shells with $K$ locked, the first $N - K$ start open. The shell at position $i$, counting from 0 in solution order, opens after $i$ shells from its group have left:
+
+$$\text{required}(i) = \begin{cases} 0 & i < N - K \\ i & i \ge N - K \end{cases}$$
+
+For example, with $N = 10$ and $K = 3$, the locked shells open after 7, 8 and 9 clears.
+
+| Levels | Groups | Group size | Most locked per group |
+|---|---|---|---|
+| 502–560 | 1–2 | 2–4 | 1 |
+| 561–630 | 1–2 | 3–5 | 1 |
+| 631–700 | 2–3 | 3–5 | 2 |
+| 701–780 | 2–3 | 4–6 | 2 |
+| 781–860 | 2–4 | 4–7 | 3 |
+| 861–950 | 3–4 | 5–7 | 3 |
+| 951–1050 | 3–5 | 5–8 | 4 |
+| 1051–1150 | 4–5 | 6–9 | 4 |
+| 1151–1300 | 4–6 | 6–9 | 5 |
+| 1301–2000 | 5–6 | 7–10 | 5 |
+
+These are the generator's targets. It relaxes them when a board would not be solvable.
+
+### Ads
+
+A full-screen ad can only show after tapping **Next Level**, and only when all of these are true:
+
+- the level is 8 or higher
+- at least 3 levels were finished since the last one
+- at least 180 s have passed since the app opened
+- at least 100 s have passed since any full-screen ad
+
+A failed ad load is retried after $\min(300,\ 15 \cdot 2^{a})$ seconds, where $a$ is the number of failed tries before it. Rewards are only given for rewarded ads watched to the end.
+
+## How levels are made
 
 ```mermaid
 graph TD
-    A["Seed = levelNumber × 103 + 51"] --> B["Mask Generator V2 (min 27×27 shape bbox)"]
-    B --> C["Phase 1: Reverse Arrow Placement (Very Long → Long → Medium)"]
-    C --> D["Phase 2: Gap Fill with 2-Cell Arrows"]
-    D --> E["Phase 3: Directional Deflector Dots (Up, Down, Left, Right)"]
-    E --> F["Phase 4: Color-Locked Pair Coupling"]
-    F --> G["Greedy Sim & DFS Graph Solver Verification"]
-    G -- "Fail" --> A
-    G -- "Pass" --> H["Pack into assets/levels.bin"]
+    A["Seed = 103n + 51"] --> B["Pick a board shape"]
+    B --> C["Place arrows backwards from an empty board"]
+    C --> D["Fill gaps with short arrows"]
+    D --> E["Add direction dots"]
+    E --> F["Link colour pairs"]
+    F --> G{"Solvable?"}
+    G -- "No" --> C
+    G -- "Yes" --> H["Turn some arrows into shells (501+)"]
+    H --> I["Save in a .bin file"]
+    I --> J["Add twists when the level loads (1001+)"]
+    J --> K["Replay the solution with every twist active"]
 ```
 
-### Mask Generator V2 (Boss & God Silhouettes)
+`lib/game/board_sim.dart` holds the rules as plain Dart, with no Flutter code. The solver, the hint button, twist placement and the tests all use it. It tries the stored solution first, then falls back to a depth-first search with a step limit.
 
-- **Boss Pool (34 Shapes)**: Cat, Dog, Frog, Fox, Tiger, Panda, Fish, Butterfly, House, Crown, Saturn, Trapezoid, Parallelogram, Pentagon, Octagon, Gear, Star4, Shield, Castle, and more.
-- **God Pool (24 Shapes)**: Heart, Star, Diamond, Hexagon, Blob, Circle, Flower, GiftBox, Shield, Rocket, Sun, Cloud, Gem, Snowflake, TeddyBear, Globe, Cat, Crown, Castle.
-- **Dense Fill Requirement**: All Boss & God shapes enforce `w >= 27` and `h >= 27` active bounding box thresholds on grids $\ge 27\times 27$.
+A twist is only kept when the level's own solution still works with it. If every move is stuck because a Twisting arrow faces the wrong way, the game turns it to a clear side, so a turn alone can never strand you.
 
-### Level Binary Asset (`assets/levels.bin`)
+## Build it yourself
 
-All 500 levels are pre-compiled and shipped in a single **741 KB** binary file:
+### Requirements
 
-```
-[HEADER]      8 bytes      magic 'LVLB' + version + level count (500)
-[INDEX]       500 × 4B     O(1) byte offset per level lookup
-[DATA]        gridSize, maskShape, arrows (delta-encoded paths),
-              mask bitmask, deflector dots
-```
-
-### Mask Shapes
-
-Boss/God levels use shaped silhouettes:
-
-| Category | Shapes |
+| Tool | Version |
 |---|---|
-| Geometric | heart, star, diamond, hexagon, blob, circle |
-| Animals | cat, dog, frog, fox, tiger, panda, fish, bird, butterfly |
-| Objects | guitar, tree, house, crown, saturn |
+| Flutter | A recent stable release |
+| JDK | 17 |
+| Android SDK | Set up through `flutter doctor` |
 
----
+Android is the only platform set up in this repository.
 
-## Installation
-
-### Prerequisites
-
-- Flutter SDK >= 3.0.0 — [flutter.dev/get-started](https://docs.flutter.dev/get-started/install)
-- Run `flutter doctor` to verify setup
-
-### Android APK
+### Setup
 
 ```bash
+git clone https://github.com/gtxPrime/arrow-escape.git
+cd arrow-escape
 flutter pub get
-flutter build apk --release
-# Output: build/app/outputs/flutter-apk/app-release.apk
-
-# Smaller split APKs (install arm64-v8a on modern phones)
-flutter build apk --split-per-abi --release
 ```
 
-### Android Studio
-
-1. Install Android Studio + Flutter & Dart plugins
-2. **File → Open** → select the project folder
-3. Wait for Gradle sync, create an AVD, press **Run**
-
-### iOS (macOS only)
+**1. Ad IDs.** Copy the example file. It contains Google's public test IDs, so it works as it is:
 
 ```bash
-sudo gem install cocoapods
-flutter pub get
-cd ios && pod install && cd ..
-flutter run
-open ios/Runner.xcworkspace   # set signing team, then build
-flutter build ios --release
+cp lib/core/ad_secrets_example.dart lib/core/ad_secrets.dart
 ```
 
-### Web
+Then set your own AdMob app ID in `android/local.properties`. Don't skip this in a fork: without it, the build uses the original project's app ID.
+
+```properties
+admobAppId=ca-app-pub-XXXXXXXXXXXXXXXX~XXXXXXXXXX
+```
+
+**2. Firebase.** The app uses Crashlytics. Create a Firebase project, add an Android app, and put its `google-services.json` in `android/app/`. The build needs this file.
+
+**3. Your own app ID.** To publish a fork, change `applicationId` in `android/app/build.gradle.kts`, and `packageId` and `appName` in `lib/core/constants.dart`.
+
+**4. Signing (release only).** Create `android/key.properties`:
+
+```properties
+storeFile=/path/to/your.jks
+storePassword=...
+keyAlias=...
+keyPassword=...
+```
+
+> [!WARNING]
+> Never commit `ad_secrets.dart`, `google-services.json`, `key.properties` or your keystore. They are already in `.gitignore`.
+
+### Run and build
+
+| Goal | Command |
+|---|---|
+| Run on a device | `flutter run` |
+| APK | `flutter build apk --release` |
+| Smaller APKs per device type | `flutter build apk --split-per-abi --release` |
+| Play Store bundle | `flutter build appbundle --release` |
+
+Debug builds use Google's test ads and unlock every level.
+
+### Main settings
+
+Most numbers above live in `lib/core/constants.dart`: coin prices, combo timing, ad pacing, grid sizes and the level cycle. `enableAdMob` is on by default and `enableUnityAds` is off.
+
+### Project layout
+
+```
+lib/
+  ads/              Consent, banners, full-screen and rewarded ads
+  core/             Constants, colours, audio, music looping
+  data/
+    level_generator/  Board shapes and level generators (V2, V3)
+    twists/           Twist placement for levels 1001+
+    repositories/     Level loading and saved progress
+  game/             Flame board, rules, solver, twist art, effects
+  screens/          Splash, menu, level select, game, settings
+  widgets/          Shared UI
+assets/             Levels, audio, fonts, logo
+tool/               Scripts for the music, sounds and store images
+store_listing/      Play Store text and images
+test/               Tests and level-building scripts
+```
+
+### Built with
+
+| Purpose | Package |
+|---|---|
+| Game engine and audio | `flame`, `flame_audio` |
+| State | `provider` |
+| Saved progress | `shared_preferences` |
+| UI | `google_fonts` (Nunito), `flutter_animate`, `confetti`, `lucide_icons_flutter` |
+| Ads | `google_mobile_ads`, `unity_ads_plugin` |
+| Crash reports and updates | `firebase_crashlytics`, `in_app_update` |
+
+## Tests and tools
 
 ```bash
-flutter config --enable-web
-flutter pub get
-flutter run -d chrome
-flutter build web --release   # deploy build/web/ to any static host
+flutter analyze lib
+flutter test test/level_reachable_test.dart test/twist_levels_test.dart test/twist_play_test.dart test/music_player_test.dart test/font_bundle_test.dart
 ```
 
-> [!IMPORTANT]
-> Disable ads before web builds: `enableAdMob = false`, `enableUnityAds = false` in `constants.dart`.
+| Test | Checks |
+|---|---|
+| `level_reachable_test.dart` | Every arrow in all 2,000 levels can be tapped, boards are filled, and 1–1000 are solvable |
+| `twist_levels_test.dart` | Twisted levels follow the twist rules and stay solvable |
+| `twist_play_test.dart` | Twist rules during play |
+| `music_player_test.dart` | Music hands over between loops |
+| `font_bundle_test.dart` | Fonts load without internet |
 
-### Windows
+> [!CAUTION]
+> Don't run plain `flutter test`. Some older files in `test/` are level-building scripts that overwrite the level files in `assets/`.
 
-```bash
-flutter config --enable-windows-desktop
-flutter pub get
-flutter run -d windows
-flutter build windows --release
-# Output: build\windows\x64\runner\Release\arrow_escape.exe
+| Tool | Makes |
+|---|---|
+| `tool/make_audio.py` | Music and most sound effects (needs `numpy` and `ffmpeg`) |
+| `tool/make_store_images.py` | The images in `store_listing/` (needs `Pillow`) |
+| `tool/store_capture_test.dart` | The game captures those images use. Copy it into `test/` to run it |
+
+## License and credit
+
+Arrow Escape uses the **MIT License with one extra condition: you must credit this project**. See [LICENSE](LICENSE) for the full terms.
+
+You can use, change, publish and sell your own version. In return:
+
+- **Keep** the copyright notice and the license text.
+- **Show visible credit** with a working link to this repository. If you share code, put it in your README. If you share an app or website, put it somewhere users can find it, such as an About, Credits or Settings screen.
+- **Don't hide or remove** the credit, or suggest that the original author endorses your version.
+
+Copy and paste for a README:
+
+```markdown
+Based on [Arrow Escape](https://github.com/gtxPrime/arrow-escape) by [gtxPrime](https://github.com/gtxPrime)
 ```
 
-### All Platforms
+Copy and paste for an app:
 
-| Platform | Build Command | Output |
-|---|---|---|
-| Android APK | `flutter build apk --release` | `build/app/outputs/flutter-apk/app-release.apk` |
-| Android AAB | `flutter build appbundle --release` | `build/app/outputs/bundle/release/app-release.aab` |
-| iOS | `flutter build ios --release` | `build/ios/iphoneos/Runner.app` |
-| Web | `flutter build web --release` | `build/web/` |
-| Windows | `flutter build windows --release` | `build/windows/x64/runner/Release/` |
-
----
-
-## Monetization
-
-Ad priority waterfall: **AdMob → Unity Ads**. All off by default.
-
-### Toggles (`lib/core/constants.dart`)
-
-| Constant | Default | Purpose |
-|---|---|---|
-| `enableAdMob` | `true` | Google AdMob |
-| `enableUnityAds` | `false` | Unity Ads |
-
-### AdMob
-
-```dart
-static const String admobAppIdAndroid       = 'ca-app-pub-XXXXXXXXXX~XXXXXXXXXX';
-static const String admobBannerUnitId       = 'ca-app-pub-XXXXXXXXXX/XXXXXXXXXX';
-static const String admobInterstitialUnitId = 'ca-app-pub-XXXXXXXXXX/XXXXXXXXXX';
-static const String admobRewardedUnitId     = 'ca-app-pub-XXXXXXXXXX/XXXXXXXXXX';
+```
+Based on Arrow Escape by gtxPrime
+https://github.com/gtxPrime/arrow-escape
 ```
 
-Add to `android/app/src/main/AndroidManifest.xml`:
-```xml
-<meta-data android:name="com.google.android.gms.ads.APPLICATION_ID"
-           android:value="ca-app-pub-XXXXXXXXXX~XXXXXXXXXX"/>
-```
+Third-party packages, fonts and sounds keep their own licenses. Nunito is under the SIL Open Font License.
 
-### Unity Ads
-
-```dart
-static const String unityGameId           = 'YOUR_UNITY_GAME_ID';
-static const String unityRewardedAdId     = 'Rewarded_Android';
-static const bool   unityTestMode         = false;
-```
-
-### Interstitial Frequency
-
-```dart
-static const int interstitialEveryNLevels = 4;
-```
-
----
-
-> This project is MIT licensed. If you fork or reuse significant portions, please give credit by linking back to this repository.
-
----
-
-## Star History
+## Star history
 
 <div align="center">
   <a href="https://star-history.com/#gtxPrime/arrow-escape&Date">
-    <img src="https://api.star-history.com/svg?repos=gtxPrime/arrow-escape&type=Date&theme=dark" alt="Star History Chart" />
+    <img src="https://api.star-history.com/svg?repos=gtxPrime/arrow-escape&type=Date" alt="Star history chart" />
   </a>
 </div>

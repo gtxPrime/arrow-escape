@@ -4,19 +4,74 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
-
 import '../../core/app_colors.dart';
 import '../../core/constants.dart';
 import '../../data/repositories/progress_repository.dart';
+import '../../data/repositories/level_repository.dart';
 import '../../core/audio_manager.dart';
 
-class LevelSelectScreen extends StatelessWidget {
+class LevelSelectScreen extends StatefulWidget {
   const LevelSelectScreen({super.key});
+
+  @override
+  State<LevelSelectScreen> createState() => _LevelSelectScreenState();
+}
+
+class _LevelSelectScreenState extends State<LevelSelectScreen> {
+  static const int _columns = 5;
+  static const double _gap = 10, _side = 16, _aspect = 0.85;
+
+  ScrollController? _scroll;
+
+  /// Scroll position that shows [level]'s row with one row above it.
+  double _offsetFor(int level) {
+    final width = MediaQuery.sizeOf(context).width;
+    final cell = (width - 2 * _side - (_columns - 1) * _gap) / _columns;
+    final row = (level - 1) ~/ _columns;
+    return ((row - 1) * (cell / _aspect + _gap)).clamp(0.0, double.infinity);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // Open at the player's current level instead of level 1.
+    _scroll ??= ScrollController(
+        initialScrollOffset:
+            _offsetFor(context.read<ProgressRepository>().currentLevel));
+  }
+
+  @override
+  void dispose() {
+    _scroll?.dispose();
+    super.dispose();
+  }
+
+  Widget _rangeChips(int total) => SizedBox(
+        height: 36,
+        child: ListView(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.symmetric(horizontal: _side),
+          children: [
+            for (int from = 1; from <= total; from += 250)
+              Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: _Pill(
+                  label: '$from+',
+                  onTap: () {
+                    AudioManager.instance.playClick();
+                    _scroll!.jumpTo(_offsetFor(from + _columns)
+                        .clamp(0.0, _scroll!.position.maxScrollExtent));
+                  },
+                ),
+              ),
+          ],
+        ),
+      );
 
   @override
   Widget build(BuildContext context) {
     final progress = context.watch<ProgressRepository>();
-    const totalVisible = 500; // Show first 500 levels
+    final totalVisible = LevelRepository.totalLevels; // 2000 levels
 
     return Scaffold(
       body: Container(
@@ -55,9 +110,14 @@ class LevelSelectScreen extends StatelessWidget {
                 ),
               ),
 
+              _rangeChips(totalVisible),
+              if (progress.isDemoMode) const _DemoBar(),
+              const SizedBox(height: 6),
+
               // Grid
               Expanded(
                 child: GridView.builder(
+                  controller: _scroll,
                   padding:
                       const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
                   gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
@@ -106,6 +166,117 @@ class LevelSelectScreen extends StatelessWidget {
   }
 }
 
+class _Pill extends StatelessWidget {
+  final String label;
+  final bool accent;
+  final VoidCallback onTap;
+  const _Pill({required this.label, required this.onTap, this.accent = false});
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        alignment: Alignment.center,
+        padding: const EdgeInsets.symmetric(horizontal: 14),
+        decoration: BoxDecoration(
+          color: AppColors.surface,
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(
+              color: accent ? AppColors.accentGold : AppColors.surfaceLight,
+              width: 1.5),
+        ),
+        child: Text(label,
+            style: GoogleFonts.nunito(
+                fontSize: 13,
+                fontWeight: FontWeight.w800,
+                color: AppColors.textPrimary)),
+      ),
+    );
+  }
+}
+
+/// Debug builds only: jump straight to a twist or to any level number.
+class _DemoBar extends StatelessWidget {
+  const _DemoBar();
+
+  static const Map<String, int> _shortcuts = {
+    'Ice': 1001,
+    'Twisting': 1101,
+    'Countdown': 1201,
+    'Clockwork': 1301,
+    'Ghost': 1401,
+    'Mixed': 1501,
+    'Hardest': 1998,
+  };
+
+  void _open(BuildContext context, int level) {
+    AudioManager.instance.playClick();
+    Navigator.pushReplacementNamed(context, '/game',
+        arguments: {'level': level});
+  }
+
+  Future<void> _askLevel(BuildContext context) async {
+    final last = LevelRepository.totalLevels;
+    String text = '';
+    final level = await showDialog<int>(
+      context: context,
+      builder: (ctx) {
+        void submit() {
+          final n = int.tryParse(text.trim());
+          if (n != null && n >= 1 && n <= last) Navigator.pop(ctx, n);
+        }
+
+        return AlertDialog(
+          title: const Text('Go to level'),
+          content: TextField(
+            autofocus: true,
+            keyboardType: TextInputType.number,
+            decoration: InputDecoration(hintText: '1–$last'),
+            onChanged: (v) => text = v,
+            onSubmitted: (_) => submit(),
+          ),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Cancel')),
+            TextButton(onPressed: submit, child: const Text('Open')),
+          ],
+        );
+      },
+    );
+    if (level != null && context.mounted) _open(context, level);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      height: 44,
+      padding: const EdgeInsets.only(top: 8),
+      child: ListView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        children: [
+          for (final e in _shortcuts.entries)
+            Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: _Pill(
+                label: '${e.key} ${e.value}',
+                accent: true,
+                onTap: () => _open(context, e.value),
+              ),
+            ),
+          _Pill(
+            label: 'Go to level…',
+            accent: true,
+            onTap: () => _askLevel(context),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _LevelCell extends StatelessWidget {
   final int levelNumber;
   final bool isUnlocked;
@@ -125,9 +296,9 @@ class _LevelCell extends StatelessWidget {
     if (!isUnlocked) return AppColors.surfaceLight;
     switch (levelType) {
       case LevelType.god:
-        return AppColors.accent; // Red
+        return AppColors.god;
       case LevelType.boss:
-        return const Color(0xFF8E44AD); // Purple for Boss level
+        return AppColors.boss;
       case LevelType.tutorial:
         return AppColors.accentGreen; // Green
       case LevelType.normal:
@@ -159,11 +330,12 @@ class _LevelCell extends StatelessWidget {
           children: [
             // Level type badge
             if (levelType == LevelType.god)
-              Icon(LucideIcons.flame, color: AppColors.accent, size: 12)
+              Icon(LucideIcons.flame, color: AppColors.god, size: 12)
             else if (levelType == LevelType.boss)
-              const Icon(LucideIcons.zap, color: Color(0xFF8E44AD), size: 12)
+              Icon(LucideIcons.zap, color: AppColors.boss, size: 12)
             else if (levelType == LevelType.tutorial)
-              Icon(LucideIcons.bookOpen, color: AppColors.accentGreen, size: 12),
+              Icon(LucideIcons.bookOpen,
+                  color: AppColors.accentGreen, size: 12),
 
             if (!isUnlocked)
               Icon(Icons.lock_outline_rounded,

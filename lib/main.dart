@@ -3,11 +3,9 @@ import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_crashlytics/firebase_crashlytics.dart';
-import 'package:google_mobile_ads/google_mobile_ads.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import 'core/constants.dart';
 
 import 'app.dart';
 import 'data/repositories/progress_repository.dart';
@@ -74,15 +72,6 @@ void main() async {
     debugPrint('System UI init error: $e');
   }
 
-  // 4. Init MobileAds safely
-  if (AppConstants.enableAdMob) {
-    try {
-      await MobileAds.instance.initialize();
-    } catch (e) {
-      debugPrint('MobileAds init error: $e');
-    }
-  }
-
   // 5. Init SharedPreferences & Repositories safely
   SharedPreferences? prefs;
   try {
@@ -100,13 +89,9 @@ void main() async {
     debugPrint('LevelRepository init error: $e');
   }
 
-  // 6. Init AdManager safely
+  // 6. AdManager — consent + SDK init run after the first frame (the UMP
+  //    consent form needs a visible activity).
   final adManager = AdManager();
-  try {
-    adManager.initialize();
-  } catch (e) {
-    debugPrint('AdManager init error: $e');
-  }
 
   runApp(
     MultiProvider(
@@ -118,4 +103,10 @@ void main() async {
       child: const ArrowPuzzleApp(),
     ),
   );
+
+  WidgetsBinding.instance.addPostFrameCallback((_) {
+    adManager.initialize().catchError((Object e) {
+      debugPrint('AdManager init error: $e');
+    });
+  });
 }

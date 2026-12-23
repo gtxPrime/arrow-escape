@@ -8,7 +8,9 @@ import '../../core/app_colors.dart';
 import '../../data/models/level.dart';
 import '../../data/models/arrow.dart';
 import '../game_state.dart';
+import '../twist_art.dart';
 import 'arrow_component.dart';
+import 'fx_component.dart';
 
 /// Renders the puzzle grid, mask boundary dots, and all arrow components.
 ///
@@ -18,6 +20,8 @@ import 'arrow_component.dart';
 class GridComponent extends PositionComponent {
   final GameState gameState;
   double gridPixelSize;
+
+  final FxComponent fx = FxComponent();
 
   final Map<String, ArrowComponent> _arrowComponents = {};
   late Set<String> _mask;
@@ -51,6 +55,25 @@ class GridComponent extends PositionComponent {
     _levelType = AppConstants.levelTypeFor(gameState.level.levelNumber);
     _refreshMask();
     _buildArrows();
+    add(fx);
+  }
+
+  @override
+  void renderTree(Canvas canvas) {
+    final o = fx.shakeOffset(cellSize);
+    if (o == Offset.zero) return super.renderTree(canvas);
+    canvas.save();
+    canvas.translate(o.dx, o.dy);
+    super.renderTree(canvas);
+    canvas.restore();
+  }
+
+  /// Pixel centre of an arrow's badge cell, or null once it has gone.
+  Offset? _middleOf(String id) {
+    final path = _arrowComponents[id]?.arrowModel.path;
+    if (path == null) return null;
+    final p = path[path.length ~/ 2];
+    return Offset((p[1] + 0.5) * cellSize, (p[0] + 0.5) * cellSize);
   }
 
   // ── Mask ──────────────────────────────────────────────────────────────────
@@ -78,6 +101,26 @@ class GridComponent extends PositionComponent {
       _arrowComponents[arrow.id] = comp;
       add(comp);
     }
+  }
+
+  /// Flashes the unlock pulse on shells that just opened.
+  void pulseShells(Set<String> ids) {
+    for (final id in ids) {
+      _arrowComponents[id]?.triggerUnlockPulse();
+      final at = _middleOf(id);
+      if (at != null) fx.pop(at, const Color(0xFFFFD54F), cellSize);
+    }
+  }
+
+  /// Plays a twist effect (thaw, countdown expiry) on an arrow.
+  void playTwistEvent(TwistEvent event) {
+    _arrowComponents[event.arrowId]?.triggerTwistEffect(event.type);
+    final at = _middleOf(event.arrowId);
+    if (at == null) return;
+    final expired = event.type == TwistEventType.countdownExpired;
+    fx.pop(at, expired ? TwistArt.countdownUrgent : TwistArt.iceFill, cellSize,
+        count: expired ? 24 : 14);
+    if (expired) fx.shake(0.7);
   }
 
   void rebuild() {
@@ -248,6 +291,7 @@ class GridComponent extends PositionComponent {
   @override
   void update(double dt) {
     super.update(dt);
+    gameState.tick(dt);
     if (_arrowComponents.length != gameState.arrows.length) {
       final current = gameState.arrows.map((a) => a.id).toSet();
       final gone =

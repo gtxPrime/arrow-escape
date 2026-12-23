@@ -31,7 +31,7 @@ class ArrowPuzzleGame extends FlameGame {
 
   @override
   Future<void> onLoad() async {
-    final (gridSize, gridX, gridY) = _calcLayout(size);
+    final (gridSize, gridX, gridY) = layoutFor(level, size);
 
     gridComponent = GridComponent(
       gameState: gameState,
@@ -46,7 +46,7 @@ class ArrowPuzzleGame extends FlameGame {
   void onGameResize(Vector2 size) {
     super.onGameResize(size);
 
-    final (gridSize, gridX, gridY) = _calcLayout(size);
+    final (gridSize, gridX, gridY) = layoutFor(level, size);
 
     if (gridComponent != null) {
       gridComponent!.position = Vector2(gridX, gridY);
@@ -54,7 +54,10 @@ class ArrowPuzzleGame extends FlameGame {
     }
   }
 
-  (double gridSize, double gridX, double gridY) _calcLayout(Vector2 screenSize) {
+  /// Board size and top-left corner. Every used cell must land inside
+  /// [screenSize]: anything outside it is drawn but can't be tapped.
+  static (double gridSize, double gridX, double gridY) layoutFor(
+      LevelModel level, Vector2 screenSize) {
     final levelType = AppConstants.levelTypeFor(level.levelNumber);
     // Clamp scale to 1.0: values > 1.0 make gridPixelWidth > screenSize,
     // giving a negative gridX so edge cells fall outside the Flutter SizedBox
@@ -64,19 +67,24 @@ class ArrowPuzzleGame extends FlameGame {
 
     double activeCols = level.gridSize.toDouble();
     double activeRows = level.gridSize.toDouble();
+    int minR = 0, maxR = level.gridSize - 1, minC = 0, maxC = level.gridSize - 1;
 
     if (level.mask.isNotEmpty) {
-      int minR = 999, maxR = -1, minC = 999, maxC = -1;
+      int maskMinR = 999, maskMaxR = -1, maskMinC = 999, maskMaxC = -1;
       for (final cell in level.mask) {
         final parts = cell.split(',');
         final r = int.parse(parts[0]);
         final c = int.parse(parts[1]);
-        if (r < minR) minR = r;
-        if (r > maxR) maxR = r;
-        if (c < minC) minC = c;
-        if (c > maxC) maxC = c;
+        if (r < maskMinR) maskMinR = r;
+        if (r > maskMaxR) maskMaxR = r;
+        if (c < maskMinC) maskMinC = c;
+        if (c > maskMaxC) maskMaxC = c;
       }
-      if (minR <= maxR && minC <= maxC) {
+      if (maskMinR <= maskMaxR && maskMinC <= maskMaxC) {
+        minR = maskMinR;
+        maxR = maskMaxR;
+        minC = maskMinC;
+        maxC = maskMaxC;
         activeRows = (maxR - minR + 1).toDouble();
         activeCols = (maxC - minC + 1).toDouble();
       }
@@ -89,11 +97,15 @@ class ArrowPuzzleGame extends FlameGame {
     final cellH = maxH / activeRows;
     final cellSize = cellW < cellH ? cellW : cellH;
 
-    final gridPixelWidth  = level.gridSize * cellSize;
-    final gridPixelHeight = level.gridSize * cellSize;
+    final gridPixelWidth = level.gridSize * cellSize;
 
-    final gridX = (screenSize.x - gridPixelWidth) / 2;
-    final gridY = (screenSize.y - gridPixelHeight) / 2;
+    // Center the active bounding box [minC..maxC] and [minR..maxR] within the screen.
+    // The active center along X is: (minC + (maxC + 1)) / 2 * cellSize.
+    // Setting gridX = screenSize.x / 2 - activeCenterX ensures active mask columns
+    // are centered with equal padding on left and right, preventing edge arrows from
+    // being pushed outside GameWidget's hit test bounds.
+    final gridX = screenSize.x / 2 - ((minC + maxC + 1) / 2.0) * cellSize;
+    final gridY = screenSize.y / 2 - ((minR + maxR + 1) / 2.0) * cellSize;
 
     return (gridPixelWidth, gridX, gridY);
   }
@@ -102,5 +114,12 @@ class ArrowPuzzleGame extends FlameGame {
   void resetLevel() {
     gameState.resetLevel();
     gridComponent?.rebuild();
+  }
+
+  /// Rewind the last escape. Returns false if nothing could be undone.
+  bool undo() {
+    final ok = gameState.undo();
+    if (ok) gridComponent?.rebuild();
+    return ok;
   }
 }

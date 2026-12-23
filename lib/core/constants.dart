@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart' show kDebugMode;
+
 import 'ad_secrets.dart';
 
 // Core game constants
@@ -25,10 +27,17 @@ class AppConstants {
 
   // Ads
   static const String admobAppIdAndroid = AdSecrets.admobAppIdAndroid;
-  static const String admobBannerUnitId = AdSecrets.admobBannerUnitId;
-  static const String admobInterstitialUnitId =
-      AdSecrets.admobInterstitialUnitId;
-  static const String admobRewardedUnitId = AdSecrets.admobRewardedUnitId;
+  // Debug builds use Google's public test units, so testing can never put
+  // invalid clicks or views on the real account. Release builds use ours.
+  static const String admobBannerUnitId = kDebugMode
+      ? 'ca-app-pub-3940256099942544/9214589741'
+      : AdSecrets.admobBannerUnitId;
+  static const String admobInterstitialUnitId = kDebugMode
+      ? 'ca-app-pub-3940256099942544/1033173712'
+      : AdSecrets.admobInterstitialUnitId;
+  static const String admobRewardedUnitId = kDebugMode
+      ? 'ca-app-pub-3940256099942544/5224354917'
+      : AdSecrets.admobRewardedUnitId;
 
   static const String unityGameId = 'YOUR_UNITY_GAME_ID';
   static const String unityBannerAdId = 'Banner_Android';
@@ -46,7 +55,22 @@ class AppConstants {
   static const bool enableUnityAds = false;
   static const bool enableAppLovin = false;
 
-  static const int interstitialEveryNLevels = 4;
+  // Interstitial pacing — shown only when tapping "Next Level".
+  static const int interstitialEveryNLevels = 3; // min levels between
+  static const int interstitialMinSecondsBetween = 100; // since ANY full-screen ad
+  static const int interstitialFirstLevel = 8; // none before this level
+  static const int interstitialSessionGraceSeconds = 180; // none early in a session
+
+  // Coin economy
+  static const int hintCost = 60;
+  static const int undoCost = 40;
+  static const int reviveCoinCost = 150;
+  static const int maxRevivesPerAttempt = 2;
+  static const int replayCoins = 20; // replaying an already-cleared level
+  static const int dailyPuzzleCoins = 200;
+  static const int zenCoins = 25;
+  static const int comboCoinsPerStep = 5;
+  static const double comboWindowSeconds = 1.6;
 
   // Animation durations
   static const Duration arrowSlideDuration = Duration(milliseconds: 220);
